@@ -1,0 +1,6 @@
+.DS_Store
+__pycache__/
+*.pyc
+ps4_app/build/
+dist/
+mock_ps4_fs/
