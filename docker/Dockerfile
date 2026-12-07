@@ -20,18 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libssl3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install latest OpenOrbis PS4 Toolchain release dynamically via GitHub API
-RUN mkdir -p "${OO_PS4_TOOLCHAIN}" && \
-    RELEASE_JSON=$(curl -fsSL https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest) && \
-    ASSET_URL=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); assets=d.get("assets",[]); urls=[a["browser_download_url"] for a in assets if a["name"].endswith(".tar.gz") or "linux" in a["name"].lower()]; print(urls[0] if urls else "")' <<< "${RELEASE_JSON}") && \
-    echo "Downloading OpenOrbis from: ${ASSET_URL}" && \
-    curl -fsSL "${ASSET_URL}" -o /tmp/oo_toolchain.tar.gz && \
-    tar -xzf /tmp/oo_toolchain.tar.gz -C "${OO_PS4_TOOLCHAIN}" && \
-    rm -f /tmp/oo_toolchain.tar.gz && \
-    if [ -d "${OO_PS4_TOOLCHAIN}/OpenOrbis/PS4Toolchain" ]; then \
-        cp -a "${OO_PS4_TOOLCHAIN}/OpenOrbis/PS4Toolchain/." "${OO_PS4_TOOLCHAIN}/" && \
-        rm -rf "${OO_PS4_TOOLCHAIN}/OpenOrbis"; \
-    fi
+COPY docker/install_openorbis.py /tmp/install_openorbis.py
+RUN python3 /tmp/install_openorbis.py && rm -f /tmp/install_openorbis.py
 
 # Clone firmware-agnostic ps4-libjbc for sandbox escape (/data and /mnt/usb0 access)
 RUN git clone --depth 1 https://github.com/sleirsgoevy/ps4-libjbc.git /opt/ps4-libjbc
