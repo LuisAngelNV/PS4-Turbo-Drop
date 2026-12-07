@@ -22,6 +22,9 @@ struct jbc_cred {
 int jbc_get_cred(struct jbc_cred *ans);
 int jbc_jailbreak_cred(struct jbc_cred *ans);
 int jbc_set_cred(const struct jbc_cred *newp);
+
+static struct jbc_cred g_orig_cred;
+static int g_has_orig_cred = 0;
 #endif
 
 int ps4_check_data_access(void) {
@@ -34,13 +37,24 @@ int ps4_escape_sandbox(void) {
     }
 
 #ifdef HAVE_LIBJBC
-    struct jbc_cred cr;
-    if (jbc_get_cred(&cr) == 0) {
-        if (jbc_jailbreak_cred(&cr) == 0) {
-            jbc_set_cred(&cr);
+    struct jbc_cred orig;
+    if (jbc_get_cred(&orig) == 0) {
+        g_orig_cred = orig;
+        struct jbc_cred cr = orig;
+        if (jbc_jailbreak_cred(&cr) == 0 && jbc_set_cred(&cr) == 0) {
+            g_has_orig_cred = 1;
         }
     }
 #endif
 
     return ps4_check_data_access();
+}
+
+void ps4_restore_sandbox(void) {
+#ifdef HAVE_LIBJBC
+    if (g_has_orig_cred) {
+        g_has_orig_cred = 0;
+        jbc_set_cred(&g_orig_cred);
+    }
+#endif
 }

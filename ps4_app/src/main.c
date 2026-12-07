@@ -5,6 +5,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +34,12 @@ static int load_sprx_any(const char *name) {
 #define SERVER_PORT 8080
 
 static TurboServer g_server;
+static volatile sig_atomic_t g_quit_requested = 0;
+
+static void on_quit_signal(int sig) {
+    (void)sig;
+    g_quit_requested = 1;
+}
 
 static void *server_thread_fn(void *arg) {
     (void)arg;
@@ -103,6 +110,9 @@ int main(int argc, char *argv[]) {
 #endif
 
     ps4_display_notify("PS4 TurboDrop: Iniciando...");
+    signal(SIGTERM, on_quit_signal);
+    signal(SIGINT, on_quit_signal);
+    atexit(ps4_restore_sandbox);
 
     /* 1. Initialize TV VideoOut first */
     int display_ok = (ps4_display_init() == 0);
@@ -117,8 +127,11 @@ int main(int argc, char *argv[]) {
     char url[128];
     snprintf(url, sizeof(url), "http://%s:%d", ip, port);
 
-    /* 3. Safe read-only check of /data (never runs libjbc exploit automatically on boot) */
-    int sandbox_escaped = ps4_check_data_access();
+    /* 3. Escape sandbox so /data and /mnt/usb0 are immediately accessible */
+    if (display_ok) {
+        ps4_display_render(url, 0, 0, 0, 0.0, "ACTIVANDO ACCESO /DATA...");
+    }
+    int sandbox_escaped = ps4_escape_sandbox();
 
     /* 4. Start high-speed HTTP/TAR server */
     turbo_server_init(&g_server, port, root_prefix, ip, sandbox_escaped);
@@ -180,7 +193,7 @@ int main(int argc, char *argv[]) {
 
     int running = 1;
     uint32_t prev_buttons = 0;
-    while (running) {
+    while (running && !g_quit_requested) {
         if (pad_handle >= 0 && fn_pad_read) {
             OrbisPadData pad;
             memset(&pad, 0, sizeof(pad));
@@ -212,8 +225,23 @@ int main(int argc, char *argv[]) {
     turbo_server_stop(&g_server);
     pthread_join(srv_thread, NULL);
     if (display_ok) ps4_display_shutdown();
+    ps4_restore_sandbox();
+
+    int sys_mod = load_sprx_any("libSceSystemService.sprx");
+    if (sys_mod >= 0) {
+        typedef int (*fn_load_exec_t)(const char *path, char *const argv[]);
+        fn_load_exec_t fn_load_exec = NULL;
+        if (sceKernelDlsym(sys_mod, "sceSystemServiceLoadExec", (void **)&fn_load_exec) == 0 && fn_load_exec) {
+            fn_load_exec("exit", NULL);
+            for (int i = 0; i < 30; i++) usleep(100000);
+        }
+    }
 #else
     printf("PS4 TurboDrop (Host build) -> %s\n", url);
+    while (!g_quit_requested) {
+        usleep(100000);
+    }
+    turbo_server_stop(&g_server);
     pthread_join(srv_thread, NULL);
 #endif
 

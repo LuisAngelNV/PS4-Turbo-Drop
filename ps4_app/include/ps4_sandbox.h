@@ -8,4 +8,8 @@ int ps4_check_data_access(void);
  * Returns 1 if /data becomes writable, 0 otherwise. */
 int ps4_escape_sandbox(void);
 
+/* Restores original process credentials saved before ps4_escape_sandbox().
+ * Must be called before exiting so Orbis OS does not throw CE-34878-0. */
+void ps4_restore_sandbox(void);
+
 #endif /* PS4_SANDBOX_H */

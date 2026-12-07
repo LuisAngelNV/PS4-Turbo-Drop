@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifdef __ORBIS__
 #include <orbis/libkernel.h>
@@ -51,6 +52,15 @@ static fn_vout_submit_flip_t g_fn_flip = NULL;
 
 static inline uint32_t argb(uint8_t r, uint8_t g, uint8_t b) {
     return (0xFFu << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+static void flush_fb_cache(const void *buf, size_t len) {
+    const char *p = (const char *)buf;
+    __asm__ volatile("sfence" ::: "memory");
+    for (size_t off = 0; off < len; off += 64) {
+        __asm__ volatile("clflush (%0)" :: "r"(p + off) : "memory");
+    }
+    __asm__ volatile("sfence" ::: "memory");
 }
 
 typedef struct {
@@ -340,6 +350,7 @@ void ps4_display_render(
         draw_text(fb, qx + 25, qy + box + 18, 2, "ESCANEA CON TU CELULAR", muted);
     }
 
+    flush_fb_cache(fb, DISP_BUF_BYTES);
     g_fn_flip(g_vout_handle, g_cur_fb, 1, 0);
     g_cur_fb = (g_cur_fb + 1) % DISP_BUF_COUNT;
 #else
@@ -355,6 +366,7 @@ void ps4_display_render(
 void ps4_display_shutdown(void) {
 #ifdef __ORBIS__
     if (g_vout_handle >= 0 && g_fn_close) {
+        usleep(50000);
         g_fn_close(g_vout_handle);
         g_vout_handle = -1;
     }

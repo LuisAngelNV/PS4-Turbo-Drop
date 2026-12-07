@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1075,14 +1076,27 @@ int turbo_server_start_blocking(TurboServer *srv) {
     }
 
     srv->listen_fd = lfd;
-    srv->running = 1;
+    __atomic_store_n(&srv->running, 1, __ATOMIC_RELEASE);
 
-    while (srv->running) {
+    while (__atomic_load_n(&srv->running, __ATOMIC_ACQUIRE)) {
+        struct pollfd pfd;
+        pfd.fd = lfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+
+        int prc = poll(&pfd, 1, 150);
+        if (prc < 0) {
+            if (errno == EINTR && __atomic_load_n(&srv->running, __ATOMIC_ACQUIRE)) continue;
+            break;
+        }
+        if (prc == 0) continue;
+        if (!(pfd.revents & POLLIN)) continue;
+
         struct sockaddr_in cli_addr;
         socklen_t cli_len = sizeof(cli_addr);
         int cfd = accept(lfd, (struct sockaddr *)&cli_addr, &cli_len);
         if (cfd < 0) {
-            if (errno == EINTR && srv->running) continue;
+            if (errno == EINTR && __atomic_load_n(&srv->running, __ATOMIC_ACQUIRE)) continue;
             break;
         }
 
@@ -1113,12 +1127,7 @@ int turbo_server_start_blocking(TurboServer *srv) {
 }
 
 void turbo_server_stop(TurboServer *srv) {
-    srv->running = 0;
-    if (srv->listen_fd >= 0) {
-        shutdown(srv->listen_fd, SHUT_RDWR);
-        close(srv->listen_fd);
-        srv->listen_fd = -1;
-    }
+    __atomic_store_n(&srv->running, 0, __ATOMIC_RELEASE);
 }
 
 void turbo_server_get_stats(TurboServer *srv, uint64_t *rx, uint64_t *tx, double *mbps, char *event_out, size_t event_sz) {

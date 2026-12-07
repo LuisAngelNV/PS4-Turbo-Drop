@@ -396,10 +396,12 @@
       box.appendChild(rootSpan);
 
       let accum = '';
-      for (const part of parts) {
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i];
         accum += '/' + part;
         const target = accum;
-        box.appendChild(document.createTextNode(' / '));
+        if (i > 0) box.appendChild(document.createTextNode(' / '));
+        else box.appendChild(document.createTextNode(' '));
         const link = document.createElement('span');
         link.className = 'crumb';
         link.textContent = part;
