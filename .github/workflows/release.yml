@@ -1,0 +1,76 @@
+name: Build and Release PS4 TurboDrop
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag version (e.g. v1.1.0)'
+        required: true
+        default: 'v1.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run host build and automated tests
+        run: |
+          make -C ps4_app host
+          python3 tests/test_ps4drop.py
+
+      - name: Build PS4TurboDrop.pkg via OpenOrbis Docker
+        run: bash scripts/build-pkg.sh
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum PS4TurboDrop.pkg > PS4TurboDrop.pkg.sha256
+          cp ../pc_client/ps4drop.py ps4drop.py
+          sha256sum ps4drop.py >> PS4TurboDrop.pkg.sha256
+          cat PS4TurboDrop.pkg.sha256
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, textwrap
+          tag = os.environ["TAG_NAME"]
+          notes = textwrap.dedent(f"""\
+          ## PS4 TurboDrop {tag}
+
+          Versión estable verificada en PS4 real con GoldHEN.
+
+          ### Novedades y funciones incluidas
+          - **App nativa PS4 (`PS4TurboDrop.pkg`)**: pantalla VideoOut 720p nítida con URL y código QR, detección automática de IP, escape automático de sandbox vía `ps4-libjbc` (`/data` y `/mnt/usb0`), y salida limpia con **Círculo / OPTIONS** (`sceSystemServiceLoadExec("exit", NULL)` + restauración de credenciales sin `CE-34878-0`).
+          - **Subidas reanudables por bloques de 32 MB**: tolerantes a cortes de red o archivos grandes (90+ GB) con reintentos automáticos y verificación **SHA-256** opcional.
+          - **Auto-instalación / instalación directa de `.pkg` (BGFT)**: auto-instala al finalizar subida o instala directo vía HTTP `Range` sin doble copia.
+          - **Turbo `.tar` al vuelo**: envío y descarga de carpetas completas sin compresión en una sola conexión.
+          - **Web UI embebida** en `http://<IP-PS4>:8080` y cliente CLI multiplataforma (`ps4drop.py`).
+
+          ### Instalación rápida
+          1. Descarga `PS4TurboDrop.pkg`, cópialo a una USB (exFAT/FAT32) e instálalo desde **GoldHEN → Package Installer**.
+          2. Abre **PS4 TurboDrop** en tu PS4 y entra a la URL que aparece en pantalla (o escanea el QR).
+          3. Para cerrar la app limpiamente en PS4, pulsa **Círculo (`O`)** u **`OPTIONS`**.
+          """)
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" dist/PS4TurboDrop.pkg dist/ps4drop.py dist/PS4TurboDrop.pkg.sha256 --clobber
+            gh release edit "${TAG_NAME}" --title "PS4 TurboDrop ${TAG_NAME}" --notes-file release_notes.md
+          else
+            gh release create "${TAG_NAME}" dist/PS4TurboDrop.pkg dist/ps4drop.py dist/PS4TurboDrop.pkg.sha256 \
+              --title "PS4 TurboDrop ${TAG_NAME}" \
+              --notes-file release_notes.md
+          fi
