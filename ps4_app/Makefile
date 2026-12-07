@@ -52,8 +52,9 @@ ORBIS_LIBS := \
 	-lc -lkernel -lSceNet -lSceNetCtl -lScePad -lSceUserService
 
 ifdef LIBJBC_DIR
-ORBIS_CFLAGS += -DHAVE_LIBJBC -I$(LIBJBC_DIR)
-LIBJBC_SRCS  := $(wildcard $(LIBJBC_DIR)/*.c)
+ORBIS_CFLAGS += -DHAVE_LIBJBC
+LIBJBC_CFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -O2 -std=gnu99 -I$(LIBJBC_DIR) -isystem $(OO_PS4_TOOLCHAIN)/include
+LIBJBC_SRCS  := $(wildcard $(LIBJBC_DIR)/jailbreak.c $(LIBJBC_DIR)/kernelrw.c $(LIBJBC_DIR)/utils.c)
 endif
 
 ifeq ($(USE_SDL2),1)
@@ -84,7 +85,7 @@ $(PS4_BUILD)/%.o: %.c
 ifdef LIBJBC_DIR
 $(PS4_BUILD)/libjbc_%.o: $(LIBJBC_DIR)/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(ORBIS_CFLAGS) -c $< -o $@
+	$(CC) $(LIBJBC_CFLAGS) -c $< -o $@
 endif
 
 $(PS4_ELF): $(PS4_OBJS)

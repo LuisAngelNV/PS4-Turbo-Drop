@@ -20,7 +20,6 @@ void ps4_display_notify(const char *message) {
     if (!message) return;
     OrbisNotificationRequest req;
     memset(&req, 0, sizeof(req));
-    req.type = NotificationRequest;
     req.unk3 = 0;
     req.useIconImageUri = 1;
     req.targetId = -1;
