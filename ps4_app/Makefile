@@ -10,7 +10,7 @@ SRCS := \
 	src/server.c \
 	src/tar_stream.c \
 	src/fs_utils.c \
-	src/jailbreak.c \
+	src/ps4_sandbox.c \
 	src/qrcode.c \
 	src/display.c
 
@@ -72,7 +72,7 @@ PS4_OELF  := $(PS4_BUILD)/app.oelf
 STAGE_DIR := $(PS4_BUILD)/stage
 EBOOT_BIN := $(STAGE_DIR)/eboot.bin
 PARAM_SFO := $(STAGE_DIR)/sce_sys/param.sfo
-GP4_FILE  := $(PS4_BUILD)/$(CONTENT_ID).gp4
+GP4_FILE  := $(STAGE_DIR)/$(CONTENT_ID).gp4
 PKG_OUT   := $(PS4_BUILD)/PS4TurboDrop.pkg
 
 ps4: $(PKG_OUT)
@@ -100,6 +100,7 @@ $(PARAM_SFO):
 	$(PKGTOOL_BIN) sfo_new $@
 	$(PKGTOOL_BIN) sfo_setentry $@ APP_TYPE --type Integer --maxsize 4 --value 1
 	$(PKGTOOL_BIN) sfo_setentry $@ APP_VER --type Utf8 --maxsize 8 --value "$(VERSION)"
+	$(PKGTOOL_BIN) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
 	$(PKGTOOL_BIN) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value "gd"
 	$(PKGTOOL_BIN) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value "$(CONTENT_ID)"
 	$(PKGTOOL_BIN) sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value "$(TITLE)"
@@ -113,8 +114,9 @@ $(PKG_OUT): $(EBOOT_BIN) $(PARAM_SFO)
 	@if [ -f $(OO_PS4_TOOLCHAIN)/bin/data/right.sprx ]; then cp -f $(OO_PS4_TOOLCHAIN)/bin/data/right.sprx $(STAGE_DIR)/sce_sys/about/right.sprx; fi
 	@if [ -f $(OO_PS4_TOOLCHAIN)/lib/libc.prx ]; then cp -f $(OO_PS4_TOOLCHAIN)/lib/libc.prx $(STAGE_DIR)/sce_module/libc.prx; fi
 	@if [ -f $(OO_PS4_TOOLCHAIN)/lib/libSceFios2.prx ]; then cp -f $(OO_PS4_TOOLCHAIN)/lib/libSceFios2.prx $(STAGE_DIR)/sce_module/libSceFios2.prx; fi
+	@rm -f $(GP4_FILE)
 	@cd $(STAGE_DIR) && FILES=$$(find . -type f | sed 's|^\./||' | tr '\n' ' ') && \
-		$(GP4TOOL) -out ../../$(notdir $(GP4_FILE)) --content-id=$(CONTENT_ID) --files "$$FILES"
+		$(GP4TOOL) -out $(notdir $(GP4_FILE)) --content-id=$(CONTENT_ID) --files "$$FILES"
 	$(PKGTOOL_BIN) pkg_build $(GP4_FILE) $(PS4_BUILD)
 	@PKG_GEN=$$(ls -1 $(PS4_BUILD)/*.pkg | head -n 1); \
 	if [ -n "$$PKG_GEN" ] && [ "$$PKG_GEN" != "$(PKG_OUT)" ]; then mv "$$PKG_GEN" $(PKG_OUT); fi

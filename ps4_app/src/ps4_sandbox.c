@@ -1,9 +1,17 @@
-#include "jailbreak.h"
+#include "ps4_sandbox.h"
 
 #include <unistd.h>
 
 #ifdef HAVE_LIBJBC
-#include "libjbc/jailbreak.h"
+#if defined(__has_include)
+#if __has_include(<libjbc/jailbreak.h>)
+#include <libjbc/jailbreak.h>
+#else
+#include <jailbreak.h>
+#endif
+#else
+#include <jailbreak.h>
+#endif
 #endif
 
 int ps4_escape_sandbox(void) {
@@ -15,10 +23,6 @@ int ps4_escape_sandbox(void) {
     struct jbc_cred cr;
     if (jbc_get_cred(&cr) == 0) {
         if (jbc_jailbreak_cred(&cr) == 0) {
-            cr.jdir = 0;
-            cr.sceProcType = 0x3800000000000010ULL;
-            cr.sonyCred = 0x40001c0000000000ULL;
-            cr.sceProcCap = 0x900000000000ff00ULL;
             jbc_set_cred(&cr);
         }
     }
