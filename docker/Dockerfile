@@ -1,9 +1,8 @@
-FROM ubuntu:22.04
+FROM ubuntu:20.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
 ENV PATH="${OO_PS4_TOOLCHAIN}/bin/linux:${PATH}"
-ENV DOTNET_ROLL_FORWARD=Major
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -16,8 +15,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     tar \
     python3 \
-    dotnet-runtime-6.0 \
-    libssl3 \
+    libssl1.1 \
+    libicu66 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY docker/install_openorbis.py /tmp/install_openorbis.py
