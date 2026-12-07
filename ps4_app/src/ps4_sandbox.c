@@ -4,8 +4,6 @@
 #include <unistd.h>
 
 #ifdef HAVE_LIBJBC
-/* Declared directly to match ps4-libjbc ABI without pulling ps4-libjbc/defs.h
- * (which redefines pid_t/size_t differently from OpenOrbis musl headers). */
 struct jbc_cred {
     uint32_t uid;
     uint32_t ruid;
@@ -26,8 +24,12 @@ int jbc_jailbreak_cred(struct jbc_cred *ans);
 int jbc_set_cred(const struct jbc_cred *newp);
 #endif
 
+int ps4_check_data_access(void) {
+    return (access("/data", W_OK) == 0) ? 1 : 0;
+}
+
 int ps4_escape_sandbox(void) {
-    if (access("/data", W_OK) == 0) {
+    if (ps4_check_data_access()) {
         return 1;
     }
 
@@ -40,5 +42,5 @@ int ps4_escape_sandbox(void) {
     }
 #endif
 
-    return (access("/data", W_OK) == 0) ? 1 : 0;
+    return ps4_check_data_access();
 }

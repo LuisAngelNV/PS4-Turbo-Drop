@@ -173,9 +173,24 @@ void ps4_display_notify(const char *message) {
 #endif
 }
 
+#ifdef __ORBIS__
+static int load_ps4_module(const char *name) {
+    char p1[128], p2[128], p3[128];
+    snprintf(p1, sizeof(p1), "%s", name);
+    snprintf(p2, sizeof(p2), "/common/lib/%s", name);
+    snprintf(p3, sizeof(p3), "/system/common/lib/%s", name);
+    const char *cands[3] = {p1, p2, p3};
+    for (int i = 0; i < 3; i++) {
+        int m = sceKernelLoadStartModule(cands[i], 0, NULL, 0, NULL, NULL);
+        if (m >= 0) return m;
+    }
+    return -1;
+}
+#endif
+
 int ps4_display_init(void) {
 #ifdef __ORBIS__
-    int sys_mod = sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
+    int sys_mod = load_ps4_module("libSceSystemService.sprx");
     if (sys_mod >= 0) {
         fn_hide_splash_t fn_hide = NULL;
         if (sceKernelDlsym(sys_mod, "sceSystemServiceHideSplashScreen", (void **)&fn_hide) == 0 && fn_hide) {
@@ -183,7 +198,7 @@ int ps4_display_init(void) {
         }
     }
 
-    int vout_mod = sceKernelLoadStartModule("/system/common/lib/libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
+    int vout_mod = load_ps4_module("libSceVideoOut.sprx");
     if (vout_mod < 0) return -1;
 
     fn_vout_open_t fn_open = NULL;
@@ -289,7 +304,7 @@ void ps4_display_render(
 
     draw_text(
         fb, 100, 280, 3,
-        sandbox_escaped ? "ACCESO: COMPLETO (/DATA Y USB)" : "ACCESO: SANDBOX LIMITADO",
+        sandbox_escaped ? "ACCESO: COMPLETO (/DATA Y USB)" : "SANDBOX - PULSA TRIANGULO PARA /DATA",
         sandbox_escaped ? ok_col : warn_col
     );
 

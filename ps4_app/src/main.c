@@ -15,6 +15,19 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
+
+static int load_sprx_any(const char *name) {
+    char p1[128], p2[128], p3[128];
+    snprintf(p1, sizeof(p1), "%s", name);
+    snprintf(p2, sizeof(p2), "/common/lib/%s", name);
+    snprintf(p3, sizeof(p3), "/system/common/lib/%s", name);
+    const char *cands[3] = {p1, p2, p3};
+    for (int i = 0; i < 3; i++) {
+        int m = sceKernelLoadStartModule(cands[i], 0, NULL, 0, NULL, NULL);
+        if (m >= 0) return m;
+    }
+    return -1;
+}
 #endif
 
 #define SERVER_PORT 8080
@@ -53,7 +66,7 @@ static void detect_local_ip(char *out, size_t out_sz) {
     }
 
 #ifdef __ORBIS__
-    int nctl_mod = sceKernelLoadStartModule("/system/common/lib/libSceNetCtl.sprx", 0, NULL, 0, NULL, NULL);
+    int nctl_mod = load_sprx_any("libSceNetCtl.sprx");
     if (nctl_mod >= 0) {
         typedef int (*fn_nctl_init_t)(void);
         typedef int (*fn_nctl_get_info_t)(int code, void *info);
@@ -66,7 +79,6 @@ static void detect_local_ip(char *out, size_t out_sz) {
             fn_init && fn_info && fn_init() >= 0) {
             char info_buf[256];
             memset(info_buf, 0, sizeof(info_buf));
-            /* Info code 14 = IP_ADDRESS string in OrbisNetCtlInfo */
             if (fn_info(14, info_buf) == 0 && info_buf[0] != '\0') {
                 snprintf(out, out_sz, "%s", info_buf);
             }
@@ -90,10 +102,12 @@ int main(int argc, char *argv[]) {
     (void)argv;
 #endif
 
-    /* 1. Initialize TV VideoOut first so we never sit on a blind black screen */
+    ps4_display_notify("PS4 TurboDrop: Iniciando...");
+
+    /* 1. Initialize TV VideoOut first */
     int display_ok = (ps4_display_init() == 0);
     if (display_ok) {
-        ps4_display_render("INICIANDO RED...", 0, 0, 0, 0.0, "PREPARANDO SERVIDOR");
+        ps4_display_render("INICIANDO RED...", 0, 0, 0, 0.0, "CARGANDO SERVIDOR");
     }
 
     /* 2. Detect PS4 IP safely */
@@ -103,13 +117,8 @@ int main(int argc, char *argv[]) {
     char url[128];
     snprintf(url, sizeof(url), "http://%s:%d", ip, port);
 
-    if (display_ok) {
-        ps4_display_render(url, 0, 0, 0, 0.0, "VERIFICANDO ACCESO /DATA...");
-        usleep(200000);
-    }
-
-    /* 3. Attempt sandbox escape safely (check /data first) */
-    int sandbox_escaped = ps4_escape_sandbox();
+    /* 3. Safe read-only check of /data (never runs libjbc exploit automatically on boot) */
+    int sandbox_escaped = ps4_check_data_access();
 
     /* 4. Start high-speed HTTP/TAR server */
     turbo_server_init(&g_server, port, root_prefix, ip, sandbox_escaped);
@@ -126,11 +135,10 @@ int main(int argc, char *argv[]) {
     }
 
     char toast[160];
-    snprintf(toast, sizeof(toast), "PS4 TurboDrop activo: %s", url);
+    snprintf(toast, sizeof(toast), "PS4 TurboDrop listo: %s", url);
     ps4_display_notify(toast);
 
 #ifdef __ORBIS__
-    /* 5. Dynamically load Pad & UserService so missing modules can never crash startup */
     typedef int (*fn_usvc_init_t)(const OrbisUserServiceInitializeParams *);
     typedef int (*fn_usvc_user_t)(int *);
     typedef int (*fn_pad_init_t)(void);
@@ -142,8 +150,8 @@ int main(int argc, char *argv[]) {
     fn_pad_close_t fn_pad_close = NULL;
     int pad_handle = -1;
 
-    int usvc_mod = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
-    int pad_mod = sceKernelLoadStartModule("/system/common/lib/libScePad.sprx", 0, NULL, 0, NULL, NULL);
+    int usvc_mod = load_sprx_any("libSceUserService.sprx");
+    int pad_mod = load_sprx_any("libScePad.sprx");
     if (usvc_mod >= 0 && pad_mod >= 0) {
         fn_usvc_init_t fn_uinit = NULL;
         fn_usvc_user_t fn_uget = NULL;
@@ -171,14 +179,22 @@ int main(int argc, char *argv[]) {
     }
 
     int running = 1;
+    uint32_t prev_buttons = 0;
     while (running) {
         if (pad_handle >= 0 && fn_pad_read) {
             OrbisPadData pad;
             memset(&pad, 0, sizeof(pad));
             if (fn_pad_read(pad_handle, &pad) == 0 && pad.connected) {
-                if ((pad.buttons & ORBIS_PAD_BUTTON_CIRCLE) ||
-                    (pad.buttons & ORBIS_PAD_BUTTON_OPTIONS)) {
+                uint32_t pressed = pad.buttons & ~prev_buttons;
+                prev_buttons = pad.buttons;
+                if ((pressed & ORBIS_PAD_BUTTON_CIRCLE) ||
+                    (pressed & ORBIS_PAD_BUTTON_OPTIONS)) {
                     running = 0;
+                }
+                if ((pressed & ORBIS_PAD_BUTTON_TRIANGLE) && !sandbox_escaped) {
+                    sandbox_escaped = ps4_escape_sandbox();
+                    g_server.sandbox_escaped = sandbox_escaped;
+                    ps4_display_notify(sandbox_escaped ? "Acceso /data activado!" : "No se pudo escapar del sandbox");
                 }
             }
         }
