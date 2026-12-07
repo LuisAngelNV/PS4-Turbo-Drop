@@ -3,44 +3,65 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef __ORBIS__
 #include <orbis/libkernel.h>
-#endif
 
-#ifdef HAVE_SDL2
-#include <SDL2/SDL.h>
-static SDL_Window *g_win = NULL;
-static SDL_Renderer *g_ren = NULL;
-#endif
+#define DISP_W 1280
+#define DISP_H 720
+#define DISP_BUF_COUNT 2
+#define DISP_BUF_BYTES ((size_t)DISP_W * (size_t)DISP_H * 4u)
+#define DISP_ALIGNED_BYTES (((DISP_BUF_BYTES + 0x1FFFFFu) & ~0x1FFFFFu))
 
-void ps4_display_notify(const char *message) {
-#ifdef __ORBIS__
-    if (!message) return;
-    OrbisNotificationRequest req;
-    memset(&req, 0, sizeof(req));
-    req.unk3 = 0;
-    req.useIconImageUri = 1;
-    req.targetId = -1;
-    snprintf(req.iconUri, sizeof(req.iconUri), "cxml://psnotification/tex_icon_system");
-    snprintf(req.message, sizeof(req.message), "%s", message);
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
-#else
-    printf("[NOTIFY] %s\n", message ? message : "");
-#endif
+typedef struct {
+    uint32_t pixelFormat;
+    uint32_t tilingMode;
+    uint32_t aspectRatio;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitchInPixel;
+    uint32_t option;
+    uint32_t reserved0;
+    uint64_t reserved1;
+} VideoOutAttr;
+
+typedef int (*fn_hide_splash_t)(void);
+typedef int (*fn_vout_open_t)(int userId, int busType, int index, const void *param);
+typedef int (*fn_vout_close_t)(int handle);
+typedef void (*fn_vout_set_attr_t)(
+    VideoOutAttr *attr,
+    uint32_t pixelFormat,
+    uint32_t tilingMode,
+    uint32_t aspectRatio,
+    uint32_t width,
+    uint32_t height,
+    uint32_t pitchInPixel
+);
+typedef int (*fn_vout_reg_buf_t)(int handle, int startIndex, void *const *addresses, int numBuffers, const VideoOutAttr *attr);
+typedef int (*fn_vout_submit_flip_t)(int handle, int bufferIndex, int flipMode, int64_t flipArg);
+typedef int (*fn_vout_set_flip_rate_t)(int handle, int rate);
+
+static int g_vout_handle = -1;
+static void *g_fb_addrs[DISP_BUF_COUNT] = {NULL, NULL};
+static int g_cur_fb = 0;
+static fn_vout_close_t g_fn_close = NULL;
+static fn_vout_submit_flip_t g_fn_flip = NULL;
+
+static inline uint32_t argb(uint8_t r, uint8_t g, uint8_t b) {
+    return (0xFFu << 24) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
 }
 
-#ifdef HAVE_SDL2
 typedef struct {
     char ch;
-    uint8_t cols[5]; /* 5 columns, 7 rows (bit 0 = top, bit 6 = bottom) */
+    uint8_t cols[5];
 } Glyph5x7;
 
 static const Glyph5x7 FONT_5X7[] = {
     {' ', {0x00, 0x00, 0x00, 0x00, 0x00}},
     {'.', {0x00, 0x60, 0x60, 0x00, 0x00}},
-    {',', {0x00, 0x80, 0x60, 0x00, 0x00}},
+    {',', {0x00, 0x40, 0x30, 0x00, 0x00}},
     {':', {0x00, 0x36, 0x36, 0x00, 0x00}},
     {'/', {0x20, 0x10, 0x08, 0x04, 0x02}},
     {'-', {0x08, 0x08, 0x08, 0x08, 0x08}},
@@ -50,6 +71,7 @@ static const Glyph5x7 FONT_5X7[] = {
     {'%', {0x23, 0x13, 0x08, 0x64, 0x62}},
     {'!', {0x00, 0x00, 0x5F, 0x00, 0x00}},
     {'+', {0x08, 0x08, 0x3E, 0x08, 0x08}},
+    {'=', {0x14, 0x14, 0x14, 0x14, 0x14}},
     {'0', {0x3E, 0x51, 0x49, 0x45, 0x3E}},
     {'1', {0x00, 0x42, 0x7F, 0x40, 0x00}},
     {'2', {0x42, 0x61, 0x51, 0x49, 0x46}},
@@ -96,21 +118,32 @@ static const uint8_t *find_glyph(char c) {
     return FONT_5X7[0].cols;
 }
 
-static void draw_text(int x, int y, int scale, const char *text, Uint8 r, Uint8 g, Uint8 b) {
-    if (!g_ren || !text) return;
-    SDL_SetRenderDrawColor(g_ren, r, g, b, 255);
+static void fill_rect(uint32_t *fb, int x, int y, int w, int h, uint32_t col) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > DISP_W) w = DISP_W - x;
+    if (y + h > DISP_H) h = DISP_H - y;
+    if (w <= 0 || h <= 0) return;
+    for (int row = 0; row < h; row++) {
+        uint32_t *dst = fb + (size_t)(y + row) * DISP_W + x;
+        for (int c = 0; c < w; c++) dst[c] = col;
+    }
+}
+
+static void draw_text(uint32_t *fb, int x, int y, int scale, const char *text, uint32_t col) {
+    if (!text) return;
     int cx = x;
     for (size_t i = 0; text[i] != '\0'; i++) {
         const uint8_t *cols = find_glyph(text[i]);
-        for (int col = 0; col < 5; col++) {
-            for (int row = 0; row < 7; row++) {
-                if ((cols[col] >> row) & 1U) {
-                    SDL_Rect px = {cx + col * scale, y + row * scale, scale, scale};
-                    SDL_RenderFillRect(g_ren, &px);
+        for (int col_i = 0; col_i < 5; col_i++) {
+            for (int row_i = 0; row_i < 7; row_i++) {
+                if ((cols[col_i] >> row_i) & 1U) {
+                    fill_rect(fb, cx + col_i * scale, y + row_i * scale, scale, scale, col);
                 }
             }
         }
         cx += 6 * scale;
+        if (cx > DISP_W - 40) break;
     }
 }
 
@@ -124,14 +157,84 @@ static void fmt_bytes_c(uint64_t b, char *out, size_t sz) {
 }
 #endif
 
+void ps4_display_notify(const char *message) {
+#ifdef __ORBIS__
+    if (!message) return;
+    OrbisNotificationRequest req;
+    memset(&req, 0, sizeof(req));
+    req.unk3 = 0;
+    req.useIconImageUri = 1;
+    req.targetId = -1;
+    snprintf(req.iconUri, sizeof(req.iconUri), "cxml://psnotification/tex_icon_system");
+    snprintf(req.message, sizeof(req.message), "%s", message);
+    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+#else
+    printf("[NOTIFY] %s\n", message ? message : "");
+#endif
+}
+
 int ps4_display_init(void) {
-#ifdef HAVE_SDL2
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) return -1;
-    g_win = SDL_CreateWindow("PS4 TurboDrop", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
-    if (!g_win) return -1;
-    g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!g_ren) g_ren = SDL_CreateRenderer(g_win, -1, SDL_RENDERER_SOFTWARE);
-    return g_ren ? 0 : -1;
+#ifdef __ORBIS__
+    int sys_mod = sceKernelLoadStartModule("/system/common/lib/libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
+    if (sys_mod >= 0) {
+        fn_hide_splash_t fn_hide = NULL;
+        if (sceKernelDlsym(sys_mod, "sceSystemServiceHideSplashScreen", (void **)&fn_hide) == 0 && fn_hide) {
+            fn_hide();
+        }
+    }
+
+    int vout_mod = sceKernelLoadStartModule("/system/common/lib/libSceVideoOut.sprx", 0, NULL, 0, NULL, NULL);
+    if (vout_mod < 0) return -1;
+
+    fn_vout_open_t fn_open = NULL;
+    fn_vout_set_attr_t fn_set_attr = NULL;
+    fn_vout_reg_buf_t fn_reg_buf = NULL;
+    fn_vout_set_flip_rate_t fn_flip_rate = NULL;
+
+    if (sceKernelDlsym(vout_mod, "sceVideoOutOpen", (void **)&fn_open) != 0 || !fn_open) return -1;
+    if (sceKernelDlsym(vout_mod, "sceVideoOutSetBufferAttribute", (void **)&fn_set_attr) != 0 || !fn_set_attr) return -1;
+    if (sceKernelDlsym(vout_mod, "sceVideoOutRegisterBuffers", (void **)&fn_reg_buf) != 0 || !fn_reg_buf) return -1;
+    if (sceKernelDlsym(vout_mod, "sceVideoOutSubmitFlip", (void **)&g_fn_flip) != 0 || !g_fn_flip) return -1;
+    sceKernelDlsym(vout_mod, "sceVideoOutClose", (void **)&g_fn_close);
+    sceKernelDlsym(vout_mod, "sceVideoOutSetFlipRate", (void **)&fn_flip_rate);
+
+    g_vout_handle = fn_open(0xFF, 0, 0, NULL);
+    if (g_vout_handle < 0) return -1;
+    if (fn_flip_rate) fn_flip_rate(g_vout_handle, 0);
+
+#ifdef ORBIS_KERNEL_MAIN_DMEM_SIZE
+    off_t search_end = ORBIS_KERNEL_MAIN_DMEM_SIZE;
+#else
+    off_t search_end = 0x200000000LL;
+#endif
+
+    size_t total_mem = DISP_ALIGNED_BYTES * DISP_BUF_COUNT;
+    off_t phys = 0;
+    if (sceKernelAllocateDirectMemory(0, search_end, total_mem, 0x200000, 0 /* WB_ONION */, &phys) < 0) {
+        return -1;
+    }
+
+    void *base_vaddr = NULL;
+    if (sceKernelMapDirectMemory(&base_vaddr, total_mem, 0x33 /* CPU_RW | GPU_RW */, 0, phys, 0x200000) < 0 || !base_vaddr) {
+        return -1;
+    }
+
+    for (int i = 0; i < DISP_BUF_COUNT; i++) {
+        g_fb_addrs[i] = (unsigned char *)base_vaddr + (size_t)i * DISP_ALIGNED_BYTES;
+        memset(g_fb_addrs[i], 0, DISP_BUF_BYTES);
+    }
+
+    VideoOutAttr attr;
+    memset(&attr, 0, sizeof(attr));
+    /* pixelFormat=0x80000000 (B8G8R8A8_SRGB), tilingMode=1 (LINEAR), aspectRatio=0 (16:9) */
+    fn_set_attr(&attr, 0x80000000u, 1u, 0u, DISP_W, DISP_H, DISP_W);
+    if (fn_reg_buf(g_vout_handle, 0, g_fb_addrs, DISP_BUF_COUNT, &attr) < 0) {
+        fn_set_attr(&attr, 0x80000000u, 0u, 0u, DISP_W, DISP_H, DISP_W);
+        if (fn_reg_buf(g_vout_handle, 0, g_fb_addrs, DISP_BUF_COUNT, &attr) < 0) {
+            return -1;
+        }
+    }
+    return 0;
 #else
     return 0;
 #endif
@@ -145,30 +248,49 @@ void ps4_display_render(
     double last_mbps,
     const char *last_event
 ) {
-#ifdef HAVE_SDL2
-    if (!g_ren) return;
+#ifdef __ORBIS__
+    if (g_vout_handle < 0 || !g_fn_flip || !g_fb_addrs[g_cur_fb]) return;
 
-    SDL_SetRenderDrawColor(g_ren, 11, 16, 32, 255);
-    SDL_RenderClear(g_ren);
+    static char prev_url[128] = {0};
+    static int prev_sb = -1;
+    static uint64_t prev_rx = (uint64_t)-1;
+    static uint64_t prev_tx = (uint64_t)-1;
+    static char prev_evt[128] = {0};
+    const char *u_str = url ? url : "";
+    const char *e_str = last_event ? last_event : "";
+    if (strcmp(prev_url, u_str) == 0 && prev_sb == sandbox_escaped &&
+        prev_rx == rx_bytes && prev_tx == tx_bytes && strcmp(prev_evt, e_str) == 0) {
+        return;
+    }
+    snprintf(prev_url, sizeof(prev_url), "%s", u_str);
+    prev_sb = sandbox_escaped;
+    prev_rx = rx_bytes;
+    prev_tx = tx_bytes;
+    snprintf(prev_evt, sizeof(prev_evt), "%s", e_str);
 
-    SDL_Rect card = {60, 50, 1160, 620};
-    SDL_SetRenderDrawColor(g_ren, 19, 27, 49, 255);
-    SDL_RenderFillRect(g_ren, &card);
+    uint32_t *fb = (uint32_t *)g_fb_addrs[g_cur_fb];
+    uint32_t bg = argb(11, 16, 32);
+    uint32_t card = argb(19, 27, 49);
+    uint32_t border = argb(42, 57, 100);
+    uint32_t cyan = argb(0, 194, 255);
+    uint32_t white = argb(238, 243, 255);
+    uint32_t muted = argb(147, 164, 204);
+    uint32_t ok_col = argb(30, 201, 129);
+    uint32_t warn_col = argb(245, 166, 35);
 
-    SDL_Rect bar = {60, 50, 1160, 8};
-    SDL_SetRenderDrawColor(g_ren, 0, 194, 255, 255);
-    SDL_RenderFillRect(g_ren, &bar);
+    fill_rect(fb, 0, 0, DISP_W, DISP_H, bg);
+    fill_rect(fb, 56, 46, 1168, 628, border);
+    fill_rect(fb, 60, 50, 1160, 620, card);
+    fill_rect(fb, 60, 50, 1160, 8, cyan);
 
-    draw_text(100, 95, 5, "PS4 TURBODROP", 238, 243, 255);
-    draw_text(100, 155, 3, "ABRE ESTA URL EN TU PC O CELULAR:", 147, 164, 204);
-    draw_text(100, 205, 4, url ? url : "HTTP://0.0.0.0:8080", 0, 194, 255);
+    draw_text(fb, 100, 95, 5, "PS4 TURBODROP", white);
+    draw_text(fb, 100, 155, 3, "ABRE ESTA URL EN TU PC O CELULAR:", muted);
+    draw_text(fb, 100, 205, 4, url ? url : "HTTP://0.0.0.0:8080", cyan);
 
     draw_text(
-        100, 280, 3,
-        sandbox_escaped ? "ACCESO: COMPLETO /DATA Y USB" : "ACCESO: SANDBOX LIMITADO",
-        sandbox_escaped ? 30 : 245,
-        sandbox_escaped ? 201 : 166,
-        sandbox_escaped ? 129 : 35
+        fb, 100, 280, 3,
+        sandbox_escaped ? "ACCESO: COMPLETO (/DATA Y USB)" : "ACCESO: SANDBOX LIMITADO",
+        sandbox_escaped ? ok_col : warn_col
     );
 
     char rx_s[64], tx_s[64], line1[128], line2[128];
@@ -177,38 +299,34 @@ void ps4_display_render(
     snprintf(line1, sizeof(line1), "RECIBIDO: %s   ENVIADO: %s", rx_s, tx_s);
     snprintf(line2, sizeof(line2), "ULTIMA VELOCIDAD: %.2f MB/S", last_mbps);
 
-    draw_text(100, 355, 3, line1, 238, 243, 255);
-    draw_text(100, 405, 3, line2, 0, 194, 255);
+    draw_text(fb, 100, 355, 3, line1, white);
+    draw_text(fb, 100, 405, 3, line2, cyan);
     if (last_event && last_event[0]) {
-        draw_text(100, 460, 2, last_event, 147, 164, 204);
+        draw_text(fb, 100, 465, 2, last_event, muted);
     }
 
-    draw_text(100, 595, 3, "PULSA CIRCULO O OPTIONS PARA SALIR", 147, 164, 204);
+    draw_text(fb, 100, 595, 3, "PULSA CIRCULO O OPTIONS PARA SALIR", muted);
 
-    /* Render QR Code on right side */
     uint8_t qr[QR_V3_SIZE][QR_V3_SIZE];
     if (url && qr_encode_v3(url, qr) == 0) {
         int cell = 10;
         int quiet = 2;
         int box = (QR_V3_SIZE + quiet * 2) * cell;
         int qx = 1170 - box;
-        int qy = 150;
-        SDL_Rect bg = {qx, qy, box, box};
-        SDL_SetRenderDrawColor(g_ren, 255, 255, 255, 255);
-        SDL_RenderFillRect(g_ren, &bg);
-        SDL_SetRenderDrawColor(g_ren, 11, 16, 32, 255);
+        int qy = 145;
+        fill_rect(fb, qx, qy, box, box, argb(255, 255, 255));
         for (int r = 0; r < QR_V3_SIZE; r++) {
             for (int c = 0; c < QR_V3_SIZE; c++) {
                 if (qr[r][c]) {
-                    SDL_Rect m = {qx + (c + quiet) * cell, qy + (r + quiet) * cell, cell, cell};
-                    SDL_RenderFillRect(g_ren, &m);
+                    fill_rect(fb, qx + (c + quiet) * cell, qy + (r + quiet) * cell, cell, cell, bg);
                 }
             }
         }
-        draw_text(qx + 25, qy + box + 18, 2, "ESCANEA CON TU CELULAR", 147, 164, 204);
+        draw_text(fb, qx + 25, qy + box + 18, 2, "ESCANEA CON TU CELULAR", muted);
     }
 
-    SDL_RenderPresent(g_ren);
+    g_fn_flip(g_vout_handle, g_cur_fb, 1, 0);
+    g_cur_fb = (g_cur_fb + 1) % DISP_BUF_COUNT;
 #else
     (void)url;
     (void)sandbox_escaped;
@@ -220,9 +338,10 @@ void ps4_display_render(
 }
 
 void ps4_display_shutdown(void) {
-#ifdef HAVE_SDL2
-    if (g_ren) { SDL_DestroyRenderer(g_ren); g_ren = NULL; }
-    if (g_win) { SDL_DestroyWindow(g_win); g_win = NULL; }
-    SDL_Quit();
+#ifdef __ORBIS__
+    if (g_vout_handle >= 0 && g_fn_close) {
+        g_fn_close(g_vout_handle);
+        g_vout_handle = -1;
+    }
 #endif
 }

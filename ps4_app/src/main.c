@@ -12,8 +12,6 @@
 #include <unistd.h>
 
 #ifdef __ORBIS__
-#include <orbis/Net.h>
-#include <orbis/NetCtl.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/libkernel.h>
@@ -32,27 +30,7 @@ static void *server_thread_fn(void *arg) {
 static void detect_local_ip(char *out, size_t out_sz) {
     snprintf(out, out_sz, "0.0.0.0");
 
-#ifdef __ORBIS__
-    if (sceNetCtlInit() >= 0) {
-        OrbisNetCtlInfo info;
-        memset(&info, 0, sizeof(info));
-#ifdef ORBIS_NET_CTL_INFO_IP_ADDRESS
-        if (sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info) == 0 && info.ip_address[0] != '\0') {
-            snprintf(out, out_sz, "%s", info.ip_address);
-            sceNetCtlTerm();
-            return;
-        }
-#elif defined(SCE_NET_CTL_INFO_IP_ADDRESS)
-        if (sceNetCtlGetInfo(SCE_NET_CTL_INFO_IP_ADDRESS, &info) == 0 && info.ip_address[0] != '\0') {
-            snprintf(out, out_sz, "%s", info.ip_address);
-            sceNetCtlTerm();
-            return;
-        }
-#endif
-        sceNetCtlTerm();
-    }
-#endif
-
+    /* Pure BSD socket probe works via kernel syscalls without extra SPRX dependencies */
     int s = socket(AF_INET, SOCK_DGRAM, 0);
     if (s >= 0) {
         struct sockaddr_in dst;
@@ -65,10 +43,39 @@ static void detect_local_ip(char *out, size_t out_sz) {
             socklen_t len = sizeof(local);
             if (getsockname(s, (struct sockaddr *)&local, &len) == 0) {
                 inet_ntop(AF_INET, &local.sin_addr, out, (socklen_t)out_sz);
+                if (strcmp(out, "0.0.0.0") != 0) {
+                    close(s);
+                    return;
+                }
             }
         }
         close(s);
     }
+
+#ifdef __ORBIS__
+    int nctl_mod = sceKernelLoadStartModule("/system/common/lib/libSceNetCtl.sprx", 0, NULL, 0, NULL, NULL);
+    if (nctl_mod >= 0) {
+        typedef int (*fn_nctl_init_t)(void);
+        typedef int (*fn_nctl_get_info_t)(int code, void *info);
+        typedef void (*fn_nctl_term_t)(void);
+        fn_nctl_init_t fn_init = NULL;
+        fn_nctl_get_info_t fn_info = NULL;
+        fn_nctl_term_t fn_term = NULL;
+        if (sceKernelDlsym(nctl_mod, "sceNetCtlInit", (void **)&fn_init) == 0 &&
+            sceKernelDlsym(nctl_mod, "sceNetCtlGetInfo", (void **)&fn_info) == 0 &&
+            fn_init && fn_info && fn_init() >= 0) {
+            char info_buf[256];
+            memset(info_buf, 0, sizeof(info_buf));
+            /* Info code 14 = IP_ADDRESS string in OrbisNetCtlInfo */
+            if (fn_info(14, info_buf) == 0 && info_buf[0] != '\0') {
+                snprintf(out, out_sz, "%s", info_buf);
+            }
+            if (sceKernelDlsym(nctl_mod, "sceNetCtlTerm", (void **)&fn_term) == 0 && fn_term) {
+                fn_term();
+            }
+        }
+    }
+#endif
 }
 
 int main(int argc, char *argv[]) {
@@ -83,19 +90,38 @@ int main(int argc, char *argv[]) {
     (void)argv;
 #endif
 
-    int sandbox_escaped = ps4_escape_sandbox();
+    /* 1. Initialize TV VideoOut first so we never sit on a blind black screen */
+    int display_ok = (ps4_display_init() == 0);
+    if (display_ok) {
+        ps4_display_render("INICIANDO RED...", 0, 0, 0, 0.0, "PREPARANDO SERVIDOR");
+    }
 
+    /* 2. Detect PS4 IP safely */
     char ip[64];
     detect_local_ip(ip, sizeof(ip));
 
     char url[128];
     snprintf(url, sizeof(url), "http://%s:%d", ip, port);
 
+    if (display_ok) {
+        ps4_display_render(url, 0, 0, 0, 0.0, "VERIFICANDO ACCESO /DATA...");
+        usleep(200000);
+    }
+
+    /* 3. Attempt sandbox escape safely (check /data first) */
+    int sandbox_escaped = ps4_escape_sandbox();
+
+    /* 4. Start high-speed HTTP/TAR server */
     turbo_server_init(&g_server, port, root_prefix, ip, sandbox_escaped);
 
     pthread_t srv_thread;
     if (pthread_create(&srv_thread, NULL, server_thread_fn, NULL) != 0) {
         ps4_display_notify("PS4 TurboDrop: Error iniciando servidor");
+        if (display_ok) {
+            ps4_display_render(url, sandbox_escaped, 0, 0, 0.0, "ERROR INICIANDO SERVIDOR");
+            sleep(5);
+            ps4_display_shutdown();
+        }
         return 1;
     }
 
@@ -103,27 +129,53 @@ int main(int argc, char *argv[]) {
     snprintf(toast, sizeof(toast), "PS4 TurboDrop activo: %s", url);
     ps4_display_notify(toast);
 
-    int display_ok = (ps4_display_init() == 0);
-
 #ifdef __ORBIS__
+    /* 5. Dynamically load Pad & UserService so missing modules can never crash startup */
+    typedef int (*fn_usvc_init_t)(const OrbisUserServiceInitializeParams *);
+    typedef int (*fn_usvc_user_t)(int *);
+    typedef int (*fn_pad_init_t)(void);
+    typedef int (*fn_pad_open_t)(int, int, int, const void *);
+    typedef int (*fn_pad_read_t)(int, OrbisPadData *);
+    typedef int (*fn_pad_close_t)(int);
+
+    fn_pad_read_t fn_pad_read = NULL;
+    fn_pad_close_t fn_pad_close = NULL;
     int pad_handle = -1;
-    OrbisUserServiceInitializeParams uparams;
-    uparams.priority = 0x2BC;
-    if (sceUserServiceInitialize(&uparams) == 0) {
-        int user_id = -1;
-        if (sceUserServiceGetInitialUser(&user_id) == 0 && user_id >= 0) {
-            if (scePadInit() == 0) {
-                pad_handle = scePadOpen(user_id, 0, 0, NULL);
+
+    int usvc_mod = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
+    int pad_mod = sceKernelLoadStartModule("/system/common/lib/libScePad.sprx", 0, NULL, 0, NULL, NULL);
+    if (usvc_mod >= 0 && pad_mod >= 0) {
+        fn_usvc_init_t fn_uinit = NULL;
+        fn_usvc_user_t fn_uget = NULL;
+        fn_pad_init_t fn_pinit = NULL;
+        fn_pad_open_t fn_popen = NULL;
+
+        sceKernelDlsym(usvc_mod, "sceUserServiceInitialize", (void **)&fn_uinit);
+        sceKernelDlsym(usvc_mod, "sceUserServiceGetInitialUser", (void **)&fn_uget);
+        sceKernelDlsym(pad_mod, "scePadInit", (void **)&fn_pinit);
+        sceKernelDlsym(pad_mod, "scePadOpen", (void **)&fn_popen);
+        sceKernelDlsym(pad_mod, "scePadReadState", (void **)&fn_pad_read);
+        sceKernelDlsym(pad_mod, "scePadClose", (void **)&fn_pad_close);
+
+        if (fn_uinit && fn_uget && fn_pinit && fn_popen && fn_pad_read) {
+            OrbisUserServiceInitializeParams uparams;
+            uparams.priority = 0x2BC;
+            int urc = fn_uinit(&uparams);
+            if (urc == 0 || (unsigned int)urc == 0x80960003u) {
+                int user_id = -1;
+                if (fn_uget(&user_id) == 0 && user_id >= 0 && fn_pinit() >= 0) {
+                    pad_handle = fn_popen(user_id, 0, 0, NULL);
+                }
             }
         }
     }
 
     int running = 1;
     while (running) {
-        if (pad_handle >= 0) {
+        if (pad_handle >= 0 && fn_pad_read) {
             OrbisPadData pad;
             memset(&pad, 0, sizeof(pad));
-            if (scePadReadState(pad_handle, &pad) == 0 && pad.connected) {
+            if (fn_pad_read(pad_handle, &pad) == 0 && pad.connected) {
                 if ((pad.buttons & ORBIS_PAD_BUTTON_CIRCLE) ||
                     (pad.buttons & ORBIS_PAD_BUTTON_OPTIONS)) {
                     running = 0;
@@ -140,13 +192,12 @@ int main(int argc, char *argv[]) {
         usleep(100000);
     }
 
-    if (pad_handle >= 0) scePadClose(pad_handle);
+    if (pad_handle >= 0 && fn_pad_close) fn_pad_close(pad_handle);
     turbo_server_stop(&g_server);
     pthread_join(srv_thread, NULL);
     if (display_ok) ps4_display_shutdown();
 #else
     printf("PS4 TurboDrop (Host build) -> %s\n", url);
-    (void)display_ok;
     pthread_join(srv_thread, NULL);
 #endif
 

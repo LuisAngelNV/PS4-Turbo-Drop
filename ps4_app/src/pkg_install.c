@@ -9,7 +9,6 @@
 #include <unistd.h>
 
 #ifdef __ORBIS__
-#include <orbis/UserService.h>
 #include <orbis/libkernel.h>
 
 typedef struct {
@@ -211,7 +210,16 @@ int ps4_install_pkg(
     }
 
     int user_id = 0;
-    sceUserServiceGetInitialUser(&user_id);
+    {
+        int usvc_mod = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
+        if (usvc_mod >= 0) {
+            typedef int (*fn_get_user_t)(int *);
+            fn_get_user_t fn_get_user = NULL;
+            if (sceKernelDlsym(usvc_mod, "sceUserServiceGetInitialUser", (void **)&fn_get_user) == 0 && fn_get_user) {
+                fn_get_user(&user_id);
+            }
+        }
+    }
 
     BgftDownloadParamEx pex;
     memset(&pex, 0, sizeof(pex));

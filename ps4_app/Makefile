@@ -51,7 +51,7 @@ ORBIS_CFLAGS := \
 
 ORBIS_LIBS := \
 	-L$(OO_PS4_TOOLCHAIN)/lib \
-	-lc -lkernel -lSceNet -lSceNetCtl -lScePad -lSceUserService
+	-lc -lkernel
 
 ifdef LIBJBC_DIR
 ORBIS_CFLAGS += -DHAVE_LIBJBC
