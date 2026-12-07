@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """End-to-end tests for PS4 TurboDrop (Python mock server, CLI client, and compiled C server)."""
 
+import hashlib
 import http.client
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -37,6 +37,14 @@ def http_json(host: str, port: int, method: str, path: str, body: bytes = b""):
     return resp.status, json.loads(raw.decode("utf-8"))
 
 
+def make_fake_pkg_bytes(content_id: str, total_len: int = 4096) -> bytes:
+    buf = bytearray(os.urandom(total_len))
+    buf[0:4] = b"\x7fCNT"
+    cid_bytes = content_id.encode("ascii")[:36]
+    buf[0x40 : 0x40 + 36] = cid_bytes.ljust(36, b"\x00")
+    return bytes(buf)
+
+
 class BaseProtocolTests:
     """Shared tests executed against both Python Mock Server and compiled C Server."""
 
@@ -52,7 +60,7 @@ class BaseProtocolTests:
         conn.close()
         self.assertEqual(resp.status, 200)
         self.assertIn("PS4 TurboDrop", html)
-        self.assertIn("buildTarBlob", html)
+        self.assertIn("uploadFileResumable", html)
 
     def test_status_and_mkdir_and_delete(self):
         status, data = http_json(self.host, self.port, "GET", "/api/status")
@@ -71,20 +79,94 @@ class BaseProtocolTests:
         self.assertTrue(res_del["ok"])
         self.assertFalse((self.sim_root / "data" / "test_dir").exists())
 
-    def test_upload_and_download_large_file(self):
+    def test_upload_and_download_large_file_with_resume_and_sha256(self):
         with tempfile.TemporaryDirectory() as td:
-            src = Path(td) / "payload_sample.pkg"
-            payload = os.urandom(2 * 1024 * 1024 + 12345)  # ~2 MB random binary
+            src = Path(td) / "big_backup.bin"
+            payload = os.urandom(1536 * 1024 + 321)  # ~1.5 MB
             src.write_bytes(payload)
+            expected_sha = hashlib.sha256(payload).hexdigest()
 
-            ps4drop.send_to_ps4(self.host, self.port, src, "/data/pkgs")
-            uploaded = self.sim_root / "data" / "pkgs" / "payload_sample.pkg"
+            # Simulate interrupted upload after first 512 KB slice
+            first_chunk = payload[: 512 * 1024]
+            q_part = urllib.parse.urlencode({
+                "path": "/data/backups",
+                "name": "big_backup.bin",
+                "offset": "0",
+                "total": str(len(payload)),
+            })
+            st_p, res_p = http_json(self.host, self.port, "POST", f"/api/upload?{q_part}", body=first_chunk)
+            self.assertEqual(st_p, 200)
+            self.assertFalse(res_p["completed"])
+
+            q_st = urllib.parse.urlencode({"path": "/data/backups", "name": "big_backup.bin"})
+            st_u, res_u = http_json(self.host, self.port, "GET", f"/api/upload-status?{q_st}")
+            self.assertEqual(st_u, 200)
+            self.assertEqual(res_u["part_size"], 512 * 1024)
+            self.assertEqual(res_u["total_size"], len(payload))
+
+            # Resume remaining slices with SHA-256 verification
+            res_fin = ps4drop.send_to_ps4(
+                self.host,
+                self.port,
+                src,
+                "/data/backups",
+                resume=True,
+                verify=True,
+                slice_size=512 * 1024,
+            )
+            self.assertTrue(res_fin["completed"])
+            self.assertEqual(res_fin["sha256"], expected_sha)
+
+            uploaded = self.sim_root / "data" / "backups" / "big_backup.bin"
             self.assertTrue(uploaded.is_file())
             self.assertEqual(uploaded.read_bytes(), payload)
+            self.assertFalse((self.sim_root / "data" / "backups" / "big_backup.bin.part").exists())
 
-            pulled = Path(td) / "pulled.pkg"
-            ps4drop.pull_from_ps4(self.host, self.port, "/data/pkgs/payload_sample.pkg", pulled, is_dir=False)
+            # Verify /api/checksum endpoint
+            q_chk = urllib.parse.urlencode({"path": "/data/backups/big_backup.bin"})
+            st_c, res_c = http_json(self.host, self.port, "GET", f"/api/checksum?{q_chk}")
+            self.assertEqual(st_c, 200)
+            self.assertEqual(res_c["sha256"], expected_sha)
+
+            # Simulate interrupted local download and resume with HTTP Range
+            pulled = Path(td) / "pulled.bin"
+            pulled.write_bytes(payload[: 400 * 1024])
+            ps4drop.pull_from_ps4(
+                self.host,
+                self.port,
+                "/data/backups/big_backup.bin",
+                pulled,
+                is_dir=False,
+                resume=True,
+            )
             self.assertEqual(pulled.read_bytes(), payload)
+
+    def test_pkg_autoinstall_and_direct_install_endpoint(self):
+        with tempfile.TemporaryDirectory() as td:
+            pkg_file = Path(td) / "demo_homebrew.pkg"
+            pkg_bytes = make_fake_pkg_bytes("IV0000-TDRO99999_00-DEMOPKG000000001", 8192)
+            pkg_file.write_bytes(pkg_bytes)
+
+            res = ps4drop.send_to_ps4(
+                self.host,
+                self.port,
+                pkg_file,
+                "/data/pkg",
+                resume=False,
+                autoinstall=True,
+            )
+            self.assertTrue(res["completed"])
+            self.assertTrue(res["install_attempted"])
+            self.assertTrue(res["install_ok"])
+
+            q_url = urllib.parse.urlencode({
+                "target": "http://192.168.1.100:8090/demo_homebrew.pkg",
+                "content_id": "IV0000-TDRO99999_00-DEMOPKG000000001",
+                "size": str(len(pkg_bytes)),
+            })
+            st_i, res_i = http_json(self.host, self.port, "POST", f"/api/install-pkg?{q_url}")
+            self.assertEqual(st_i, 200)
+            self.assertTrue(res_i["ok"])
 
     def test_tar_folder_upload_and_download(self):
         with tempfile.TemporaryDirectory() as td:
@@ -155,7 +237,6 @@ class TestCompiledCServer(BaseProtocolTests, unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
-        # Wait up to 3s for C server socket to listen
         for _ in range(30):
             try:
                 with socket.create_connection(("127.0.0.1", cls.port), timeout=0.2):

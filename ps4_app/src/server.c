@@ -1,5 +1,7 @@
 #include "server.h"
 #include "fs_utils.h"
+#include "pkg_install.h"
+#include "sha256.h"
 #include "tar_stream.h"
 #include "web_ui.h"
 
@@ -130,20 +132,99 @@ static int get_query_param(const char *query, const char *key, char *out, size_t
     return -1;
 }
 
-static uint64_t parse_content_length(const char *headers) {
+static int get_header_value(const char *headers, const char *key, char *out, size_t out_sz) {
+    if (!headers || !key || !out || out_sz == 0) return -1;
+    out[0] = '\0';
+    size_t klen = strlen(key);
     const char *line = headers;
     while (line && *line) {
         const char *eol = strstr(line, "\r\n");
         size_t len = eol ? (size_t)(eol - line) : strlen(line);
-        if (len >= 15 && strncasecmp(line, "Content-Length:", 15) == 0) {
-            const char *val = line + 15;
-            while (*val == ' ' || *val == '\t') val++;
-            return strtoull(val, NULL, 10);
+        if (len > klen + 1 && strncasecmp(line, key, klen) == 0 && line[klen] == ':') {
+            const char *val = line + klen + 1;
+            size_t rem = len - klen - 1;
+            while (rem > 0 && (*val == ' ' || *val == '\t')) {
+                val++;
+                rem--;
+            }
+            size_t take = rem < out_sz - 1 ? rem : out_sz - 1;
+            memcpy(out, val, take);
+            out[take] = '\0';
+            return 0;
         }
         if (!eol) break;
         line = eol + 2;
     }
+    return -1;
+}
+
+static uint64_t parse_content_length(const char *headers) {
+    char val[64];
+    if (get_header_value(headers, "Content-Length", val, sizeof(val)) == 0) {
+        return strtoull(val, NULL, 10);
+    }
     return 0;
+}
+
+static int ends_with_ci(const char *str, const char *suffix) {
+    size_t slen = strlen(str);
+    size_t xlen = strlen(suffix);
+    if (slen < xlen) return 0;
+    return strcasecmp(str + slen - xlen, suffix) == 0;
+}
+
+static int extract_safe_filename(const char *raw_name, char *out, size_t out_sz) {
+    if (!raw_name || raw_name[0] == '\0') return -1;
+    const char *base = strrchr(raw_name, '/');
+    const char *fname = base ? base + 1 : raw_name;
+    const char *bslash = strrchr(fname, '\\');
+    if (bslash) fname = bslash + 1;
+    if (fname[0] == '\0' || strcmp(fname, ".") == 0 || strcmp(fname, "..") == 0) return -1;
+    if (strlen(fname) >= out_sz) return -1;
+    strcpy(out, fname);
+    return 0;
+}
+
+static void write_part_meta(const char *meta_path, uint64_t total_size) {
+    FILE *fp = fopen(meta_path, "wb");
+    if (!fp) return;
+    fprintf(fp, "%llu\n", (unsigned long long)total_size);
+    fclose(fp);
+}
+
+static uint64_t read_part_meta(const char *meta_path) {
+    FILE *fp = fopen(meta_path, "rb");
+    if (!fp) return 0;
+    unsigned long long val = 0;
+    if (fscanf(fp, "%llu", &val) != 1) val = 0;
+    fclose(fp);
+    return (uint64_t)val;
+}
+
+static int parse_range_header(const char *headers, uint64_t file_size, uint64_t *out_start, uint64_t *out_end) {
+    char val[128];
+    if (get_header_value(headers, "Range", val, sizeof(val)) != 0) return 0;
+    if (strncmp(val, "bytes=", 6) != 0) return 0;
+    const char *spec = val + 6;
+    const char *dash = strchr(spec, '-');
+    if (!dash || file_size == 0) return -1;
+
+    if (dash == spec) {
+        /* suffix-byte-range: bytes=-N */
+        uint64_t suffix = strtoull(dash + 1, NULL, 10);
+        if (suffix == 0) return -1;
+        *out_start = (suffix >= file_size) ? 0 : (file_size - suffix);
+        *out_end = file_size - 1;
+        return 1;
+    }
+
+    uint64_t start = strtoull(spec, NULL, 10);
+    uint64_t end = (dash[1] != '\0') ? strtoull(dash + 1, NULL, 10) : (file_size - 1);
+    if (start >= file_size || end < start) return -1;
+    if (end >= file_size) end = file_size - 1;
+    *out_start = start;
+    *out_end = end;
+    return 1;
 }
 
 static void handle_status(TurboServer *srv, int fd) {
@@ -153,7 +234,7 @@ static void handle_status(TurboServer *srv, int fd) {
     char buf[2048];
     int pos = snprintf(
         buf, sizeof(buf),
-        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.0.0\",\"ip\":\"%s\",\"port\":%d,"
+        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.1.0\",\"ip\":\"%s\",\"port\":%d,"
         "\"sandbox_escaped\":%s,\"default_root\":\"/data\",\"storages\":[",
         srv->ip_str, srv->port, srv->sandbox_escaped ? "true" : "false"
     );
@@ -213,6 +294,7 @@ static void handle_list(TurboServer *srv, int fd, const char *query) {
     int first = 1;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (ends_with_ci(ent->d_name, ".part.meta")) continue;
 
         char full[1024];
         snprintf(full, sizeof(full), "%s/%s", real_path, ent->d_name);
@@ -249,6 +331,73 @@ static void handle_list(TurboServer *srv, int fd, const char *query) {
     free(json);
 }
 
+static void handle_upload_status(TurboServer *srv, int fd, const char *query) {
+    char vpath[1024], raw_name[512], fname[512];
+    if (get_query_param(query, "path", vpath, sizeof(vpath)) != 0 || vpath[0] == '\0') {
+        snprintf(vpath, sizeof(vpath), "/data");
+    }
+    if (get_query_param(query, "name", raw_name, sizeof(raw_name)) != 0 ||
+        extract_safe_filename(raw_name, fname, sizeof(fname)) != 0) {
+        send_json_error(fd, 400, "Bad Request", "Nombre de archivo invalido");
+        return;
+    }
+
+    char real_dir[1024];
+    if (fs_join_root(srv->root_prefix, vpath, real_dir, sizeof(real_dir)) != 0) {
+        send_json_error(fd, 400, "Bad Request", "Ruta invalida");
+        return;
+    }
+
+    char final_path[1280], part_path[1280], meta_path[1280];
+    snprintf(final_path, sizeof(final_path), "%s/%s", real_dir, fname);
+    snprintf(part_path, sizeof(part_path), "%s/%s.part", real_dir, fname);
+    snprintf(meta_path, sizeof(meta_path), "%s/%s.part.meta", real_dir, fname);
+
+    struct stat st_final, st_part;
+    int exists_final = (stat(final_path, &st_final) == 0 && S_ISREG(st_final.st_mode));
+    uint64_t final_size = exists_final ? (uint64_t)st_final.st_size : 0ULL;
+    uint64_t part_size = (stat(part_path, &st_part) == 0 && S_ISREG(st_part.st_mode))
+        ? (uint64_t)st_part.st_size
+        : 0ULL;
+    uint64_t total_size = read_part_meta(meta_path);
+
+    char resp[256];
+    snprintf(
+        resp, sizeof(resp),
+        "{\"exists_final\":%s,\"final_size\":%llu,\"part_size\":%llu,\"total_size\":%llu}",
+        exists_final ? "true" : "false",
+        (unsigned long long)final_size,
+        (unsigned long long)part_size,
+        (unsigned long long)total_size
+    );
+    send_json_response(fd, 200, "OK", resp);
+}
+
+static void handle_delete_upload_part(TurboServer *srv, int fd, const char *query) {
+    char vpath[1024], raw_name[512], fname[512];
+    if (get_query_param(query, "path", vpath, sizeof(vpath)) != 0 || vpath[0] == '\0') {
+        snprintf(vpath, sizeof(vpath), "/data");
+    }
+    if (get_query_param(query, "name", raw_name, sizeof(raw_name)) != 0 ||
+        extract_safe_filename(raw_name, fname, sizeof(fname)) != 0) {
+        send_json_error(fd, 400, "Bad Request", "Nombre invalido");
+        return;
+    }
+
+    char real_dir[1024];
+    if (fs_join_root(srv->root_prefix, vpath, real_dir, sizeof(real_dir)) != 0) {
+        send_json_error(fd, 400, "Bad Request", "Ruta invalida");
+        return;
+    }
+
+    char part_path[1280], meta_path[1280];
+    snprintf(part_path, sizeof(part_path), "%s/%s.part", real_dir, fname);
+    snprintf(meta_path, sizeof(meta_path), "%s/%s.part.meta", real_dir, fname);
+    unlink(part_path);
+    unlink(meta_path);
+    send_json_response(fd, 200, "OK", "{\"ok\":true}");
+}
+
 static void handle_upload(
     TurboServer *srv,
     int fd,
@@ -257,20 +406,31 @@ static void handle_upload(
     const unsigned char *init_buf,
     size_t init_len
 ) {
-    char vpath[1024];
-    char raw_name[512];
+    char vpath[1024], raw_name[512], fname[512];
     if (get_query_param(query, "path", vpath, sizeof(vpath)) != 0 || vpath[0] == '\0') {
         snprintf(vpath, sizeof(vpath), "/data");
     }
-    if (get_query_param(query, "name", raw_name, sizeof(raw_name)) != 0 || raw_name[0] == '\0') {
+    if (get_query_param(query, "name", raw_name, sizeof(raw_name)) != 0) {
         snprintf(raw_name, sizeof(raw_name), "upload.bin");
     }
-
-    const char *base = strrchr(raw_name, '/');
-    const char *fname = base ? base + 1 : raw_name;
-    if (fname[0] == '\0' || strcmp(fname, ".") == 0 || strcmp(fname, "..") == 0) {
+    if (extract_safe_filename(raw_name, fname, sizeof(fname)) != 0) {
         send_json_error(fd, 400, "Bad Request", "Nombre de archivo invalido");
         return;
+    }
+
+    char offset_str[64] = {0}, total_str[64] = {0}, expected_sha[80] = {0}, auto_str[16] = {0};
+    uint64_t offset = 0;
+    uint64_t total = 0;
+    int autoinstall = 0;
+    if (get_query_param(query, "offset", offset_str, sizeof(offset_str)) == 0) {
+        offset = strtoull(offset_str, NULL, 10);
+    }
+    if (get_query_param(query, "total", total_str, sizeof(total_str)) == 0) {
+        total = strtoull(total_str, NULL, 10);
+    }
+    get_query_param(query, "sha256", expected_sha, sizeof(expected_sha));
+    if (get_query_param(query, "autoinstall", auto_str, sizeof(auto_str)) == 0) {
+        autoinstall = (strcmp(auto_str, "1") == 0 || strcasecmp(auto_str, "true") == 0);
     }
 
     char real_dir[1024];
@@ -283,13 +443,36 @@ static void handle_upload(
         return;
     }
 
-    char target[1280];
-    snprintf(target, sizeof(target), "%s/%s", real_dir, fname);
+    char final_path[1280], part_path[1280], meta_path[1280];
+    snprintf(final_path, sizeof(final_path), "%s/%s", real_dir, fname);
+    snprintf(part_path, sizeof(part_path), "%s/%s.part", real_dir, fname);
+    snprintf(meta_path, sizeof(meta_path), "%s/%s.part.meta", real_dir, fname);
 
-    int out_fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int chunked_mode = (total > 0);
+    const char *write_path = chunked_mode ? part_path : final_path;
+
+    if (chunked_mode && offset > 0) {
+        struct stat st;
+        if (stat(part_path, &st) != 0 || (uint64_t)st.st_size < offset) {
+            send_json_error(fd, 409, "Conflict", "Offset excede tamano parcial en PS4");
+            return;
+        }
+    }
+
+    int flags = O_WRONLY | O_CREAT | ((!chunked_mode || offset == 0) ? O_TRUNC : 0);
+    int out_fd = open(write_path, flags, 0644);
     if (out_fd < 0) {
         send_json_error(fd, 500, "Internal Server Error", "No se pudo abrir archivo en disco");
         return;
+    }
+
+    if (chunked_mode) {
+        write_part_meta(meta_path, total);
+        if (offset > 0 && lseek(out_fd, (off_t)offset, SEEK_SET) < 0) {
+            close(out_fd);
+            send_json_error(fd, 500, "Internal Server Error", "Error posicionando offset");
+            return;
+        }
     }
 
     unsigned char *io_buf = (unsigned char *)malloc(UPLOAD_IO_BUF_SIZE);
@@ -353,6 +536,39 @@ static void handle_upload(
         return;
     }
 
+    int completed = !chunked_mode || (offset + written >= total);
+    char computed_sha[65] = {0};
+
+    if (completed && expected_sha[0] != '\0') {
+        if (sha256_file_hex(write_path, computed_sha) != 0) {
+            send_json_error(fd, 500, "Internal Server Error", "No se pudo calcular SHA-256");
+            return;
+        }
+        if (strcasecmp(computed_sha, expected_sha) != 0) {
+            send_json_error(fd, 422, "Unprocessable Entity", "SHA-256 no coincide");
+            return;
+        }
+    }
+
+    if (chunked_mode && completed) {
+        if (rename(part_path, final_path) != 0) {
+            send_json_error(fd, 500, "Internal Server Error", "Error finalizando archivo .part");
+            return;
+        }
+        unlink(meta_path);
+    }
+
+    int install_attempted = 0;
+    int install_ok = 0;
+    int task_id = -1;
+    char install_err[256] = {0};
+    if (completed && autoinstall && ends_with_ci(fname, ".pkg")) {
+        install_attempted = 1;
+        if (ps4_install_pkg(final_path, NULL, fname, 0, 1, &task_id, install_err, sizeof(install_err)) == 0) {
+            install_ok = 1;
+        }
+    }
+
     double elapsed = now_sec() - t0;
     if (elapsed < 0.001) elapsed = 0.001;
     double mbps = ((double)written / (1024.0 * 1024.0)) / elapsed;
@@ -361,11 +577,26 @@ static void handle_upload(
     snprintf(evt, sizeof(evt), "RX %s (%.1f MB/s)", fname, mbps);
     record_transfer(srv, written, 0, mbps, evt);
 
-    char resp[256];
+    char esc_ierr[320];
+    fs_json_escape(install_err, esc_ierr, sizeof(esc_ierr));
+
+    char resp[768];
     snprintf(
         resp, sizeof(resp),
-        "{\"ok\":true,\"bytes\":%llu,\"elapsed_ms\":%llu,\"mbps\":%.2f}",
-        (unsigned long long)written, (unsigned long long)(elapsed * 1000.0), mbps
+        "{\"ok\":true,\"completed\":%s,\"offset\":%llu,\"bytes\":%llu,\"total\":%llu,"
+        "\"elapsed_ms\":%llu,\"mbps\":%.2f,\"sha256\":\"%s\","
+        "\"install_attempted\":%s,\"install_ok\":%s,\"task_id\":%d,\"install_error\":\"%s\"}",
+        completed ? "true" : "false",
+        (unsigned long long)(offset + written),
+        (unsigned long long)written,
+        (unsigned long long)(chunked_mode ? total : written),
+        (unsigned long long)(elapsed * 1000.0),
+        mbps,
+        computed_sha,
+        install_attempted ? "true" : "false",
+        install_ok ? "true" : "false",
+        task_id,
+        esc_ierr
     );
     send_json_response(fd, 200, "OK", resp);
 }
@@ -414,7 +645,7 @@ static void handle_upload_tar(
     send_json_response(fd, 200, "OK", resp);
 }
 
-static void handle_download(TurboServer *srv, int fd, const char *query) {
+static void handle_download(TurboServer *srv, int fd, const char *query, const char *req_headers) {
     char vpath[1024];
     if (get_query_param(query, "path", vpath, sizeof(vpath)) != 0 || vpath[0] == '\0') {
         send_json_error(fd, 400, "Bad Request", "Falta path");
@@ -433,39 +664,79 @@ static void handle_download(TurboServer *srv, int fd, const char *query) {
         return;
     }
 
+    uint64_t fsize = (uint64_t)st.st_size;
+    uint64_t range_start = 0;
+    uint64_t range_end = (fsize > 0) ? (fsize - 1) : 0;
+    int has_range = parse_range_header(req_headers, fsize, &range_start, &range_end);
+    if (has_range < 0) {
+        send_json_error(fd, 416, "Range Not Satisfiable", "Rango invalido");
+        return;
+    }
+
     int in_fd = open(real_path, O_RDONLY);
     if (in_fd < 0) {
         send_json_error(fd, 500, "Internal Server Error", "No se pudo abrir archivo");
         return;
     }
 
+    if (has_range == 1 && range_start > 0 && lseek(in_fd, (off_t)range_start, SEEK_SET) < 0) {
+        close(in_fd);
+        send_json_error(fd, 500, "Internal Server Error", "Error posicionando lectura");
+        return;
+    }
+
+    uint64_t send_len = (fsize == 0) ? 0ULL : (range_end - range_start + 1ULL);
     const char *slash = strrchr(real_path, '/');
     const char *fname = slash ? slash + 1 : "download.bin";
 
-    char hdr[512];
-    int hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: application/octet-stream\r\n"
-        "Content-Disposition: attachment; filename=\"%s\"\r\n"
-        "Content-Length: %llu\r\n"
-        "Connection: close\r\n\r\n",
-        fname, (unsigned long long)st.st_size
-    );
+    char hdr[768];
+    int hlen = 0;
+    if (has_range == 1) {
+        hlen = snprintf(
+            hdr, sizeof(hdr),
+            "HTTP/1.1 206 Partial Content\r\n"
+            "Content-Type: application/octet-stream\r\n"
+            "Accept-Ranges: bytes\r\n"
+            "Content-Range: bytes %llu-%llu/%llu\r\n"
+            "Content-Disposition: attachment; filename=\"%s\"\r\n"
+            "Content-Length: %llu\r\n"
+            "Connection: close\r\n\r\n",
+            (unsigned long long)range_start,
+            (unsigned long long)range_end,
+            (unsigned long long)fsize,
+            fname,
+            (unsigned long long)send_len
+        );
+    } else {
+        hlen = snprintf(
+            hdr, sizeof(hdr),
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/octet-stream\r\n"
+            "Accept-Ranges: bytes\r\n"
+            "Content-Disposition: attachment; filename=\"%s\"\r\n"
+            "Content-Length: %llu\r\n"
+            "Connection: close\r\n\r\n",
+            fname,
+            (unsigned long long)send_len
+        );
+    }
     send_bytes(fd, hdr, (size_t)hlen);
 
     unsigned char *io_buf = (unsigned char *)malloc(UPLOAD_IO_BUF_SIZE);
     if (io_buf) {
         double t0 = now_sec();
+        uint64_t left = send_len;
         uint64_t sent = 0;
-        while (1) {
-            ssize_t rd = read(in_fd, io_buf, UPLOAD_IO_BUF_SIZE);
+        while (left > 0) {
+            size_t want = left > UPLOAD_IO_BUF_SIZE ? UPLOAD_IO_BUF_SIZE : (size_t)left;
+            ssize_t rd = read(in_fd, io_buf, want);
             if (rd < 0) {
                 if (errno == EINTR) continue;
                 break;
             }
             if (rd == 0) break;
             if (send_bytes(fd, io_buf, (size_t)rd) != 0) break;
+            left -= (uint64_t)rd;
             sent += (uint64_t)rd;
         }
         double elapsed = now_sec() - t0;
@@ -527,6 +798,80 @@ static void handle_download_tar(TurboServer *srv, int fd, const char *query) {
         snprintf(evt, sizeof(evt), "TX .tar %s (%.1f MB/s)", dname, mbps);
         record_transfer(srv, 0, total_size, mbps, evt);
     }
+}
+
+static void handle_checksum(TurboServer *srv, int fd, const char *query) {
+    char vpath[1024];
+    if (get_query_param(query, "path", vpath, sizeof(vpath)) != 0 || vpath[0] == '\0') {
+        send_json_error(fd, 400, "Bad Request", "Falta path");
+        return;
+    }
+    char real_path[1024];
+    if (fs_join_root(srv->root_prefix, vpath, real_path, sizeof(real_path)) != 0) {
+        send_json_error(fd, 400, "Bad Request", "Ruta invalida");
+        return;
+    }
+    struct stat st;
+    if (stat(real_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        send_json_error(fd, 404, "Not Found", "Archivo no encontrado");
+        return;
+    }
+
+    char hex[65];
+    if (sha256_file_hex(real_path, hex) != 0) {
+        send_json_error(fd, 500, "Internal Server Error", "No se pudo calcular SHA-256");
+        return;
+    }
+
+    char esc[1024];
+    fs_json_escape(vpath, esc, sizeof(esc));
+    char resp[1280];
+    snprintf(
+        resp, sizeof(resp),
+        "{\"ok\":true,\"path\":\"%s\",\"size\":%llu,\"sha256\":\"%s\"}",
+        esc, (unsigned long long)st.st_size, hex
+    );
+    send_json_response(fd, 200, "OK", resp);
+}
+
+static void handle_install_pkg(TurboServer *srv, int fd, const char *query) {
+    char target[1536] = {0}, cid[64] = {0}, title[256] = {0}, size_str[64] = {0}, del_str[16] = {0};
+    if (get_query_param(query, "target", target, sizeof(target)) != 0 || target[0] == '\0') {
+        send_json_error(fd, 400, "Bad Request", "Falta parametro target");
+        return;
+    }
+    get_query_param(query, "content_id", cid, sizeof(cid));
+    get_query_param(query, "title", title, sizeof(title));
+    get_query_param(query, "size", size_str, sizeof(size_str));
+    get_query_param(query, "delete_after", del_str, sizeof(del_str));
+
+    uint64_t size_opt = size_str[0] ? strtoull(size_str, NULL, 10) : 0ULL;
+    int delete_after = (strcmp(del_str, "1") == 0 || strcasecmp(del_str, "true") == 0);
+
+    char resolved[1536];
+    if (target[0] == '/') {
+        if (fs_join_root(srv->root_prefix, target, resolved, sizeof(resolved)) != 0) {
+            send_json_error(fd, 400, "Bad Request", "Ruta .pkg invalida");
+            return;
+        }
+    } else {
+        snprintf(resolved, sizeof(resolved), "%s", target);
+    }
+
+    int task_id = -1;
+    char err_msg[256] = {0};
+    if (ps4_install_pkg(resolved, cid, title, size_opt, delete_after, &task_id, err_msg, sizeof(err_msg)) != 0) {
+        send_json_error(fd, 500, "Internal Server Error", err_msg[0] ? err_msg : "Error iniciando instalacion PKG");
+        return;
+    }
+
+    char evt[128];
+    snprintf(evt, sizeof(evt), "PKG Install task=%d", task_id);
+    record_transfer(srv, 0, 0, 0.0, evt);
+
+    char resp[256];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"task_id\":%d}", task_id);
+    send_json_response(fd, 200, "OK", resp);
 }
 
 static void handle_mkdir(TurboServer *srv, int fd, const char *query) {
@@ -634,7 +979,8 @@ static void *client_worker(void *arg) {
     }
 
     const char *hdr_lines = strstr((char *)buf, "\r\n");
-    uint64_t content_len = hdr_lines ? parse_content_length(hdr_lines + 2) : 0;
+    hdr_lines = hdr_lines ? (hdr_lines + 2) : "";
+    uint64_t content_len = parse_content_length(hdr_lines);
 
     if (strcmp(method, "GET") == 0) {
         if (strcmp(route, "/") == 0) {
@@ -653,8 +999,12 @@ static void *client_worker(void *arg) {
             handle_status(srv, fd);
         } else if (strcmp(route, "/api/list") == 0) {
             handle_list(srv, fd, query);
+        } else if (strcmp(route, "/api/upload-status") == 0) {
+            handle_upload_status(srv, fd, query);
+        } else if (strcmp(route, "/api/checksum") == 0) {
+            handle_checksum(srv, fd, query);
         } else if (strcmp(route, "/api/download") == 0) {
-            handle_download(srv, fd, query);
+            handle_download(srv, fd, query, hdr_lines);
         } else if (strcmp(route, "/api/download-tar") == 0) {
             handle_download_tar(srv, fd, query);
         } else {
@@ -665,6 +1015,8 @@ static void *client_worker(void *arg) {
             handle_upload(srv, fd, query, content_len, body_init, body_init_len);
         } else if (strcmp(route, "/api/upload-tar") == 0) {
             handle_upload_tar(srv, fd, query, content_len, body_init, body_init_len);
+        } else if (strcmp(route, "/api/install-pkg") == 0) {
+            handle_install_pkg(srv, fd, query);
         } else if (strcmp(route, "/api/mkdir") == 0) {
             handle_mkdir(srv, fd, query);
         } else {
@@ -673,6 +1025,8 @@ static void *client_worker(void *arg) {
     } else if (strcmp(method, "DELETE") == 0) {
         if (strcmp(route, "/api/file") == 0) {
             handle_delete(srv, fd, query);
+        } else if (strcmp(route, "/api/upload-part") == 0) {
+            handle_delete_upload_part(srv, fd, query);
         } else {
             send_json_error(fd, 404, "Not Found", "Ruta no encontrada");
         }

@@ -29,7 +29,7 @@
       padding: 16px;
     }
     .wrap {
-      max-width: 980px;
+      max-width: 1020px;
       margin: 0 auto;
       display: grid;
       gap: 16px;
@@ -64,21 +64,9 @@
       font-size: 16px;
       letter-spacing: 0.5px;
     }
-    h1 {
-      margin: 0;
-      font-size: 1.25rem;
-    }
-    .sub {
-      color: var(--muted);
-      font-size: 0.85rem;
-      margin-top: 2px;
-    }
-    .badges {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
+    h1 { margin: 0; font-size: 1.25rem; }
+    .sub { color: var(--muted); font-size: 0.85rem; margin-top: 2px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
     .badge {
       padding: 5px 10px;
       border-radius: 999px;
@@ -91,12 +79,7 @@
     .badge.ok { color: var(--ok); border-color: rgba(30, 201, 129, 0.4); }
     .badge.warn { color: var(--warn); border-color: rgba(245, 166, 35, 0.4); }
 
-    .storages {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 12px;
-    }
+    .storages { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .btn {
       appearance: none;
       border: 1px solid var(--border);
@@ -114,69 +97,54 @@
     }
     .btn:hover { border-color: var(--accent-2); }
     .btn:active { transform: scale(0.98); }
-    .btn.primary {
-      background: linear-gradient(135deg, var(--accent), #0058cc);
-      border-color: transparent;
-    }
-    .btn.turbo {
-      background: linear-gradient(135deg, #0099ff, #00c2ff);
-      color: #041226;
-      border-color: transparent;
-    }
-    .btn.danger {
-      color: var(--danger);
-      border-color: rgba(255, 77, 106, 0.35);
-      padding: 6px 10px;
-      font-size: 0.8rem;
-    }
-    .btn.sm {
-      padding: 6px 10px;
-      font-size: 0.8rem;
-    }
-    .btn.active-storage {
-      border-color: var(--accent-2);
-      background: rgba(0, 194, 255, 0.14);
-    }
+    .btn.primary { background: linear-gradient(135deg, var(--accent), #0058cc); border-color: transparent; }
+    .btn.turbo { background: linear-gradient(135deg, #0099ff, #00c2ff); color: #041226; border-color: transparent; }
+    .btn.ok { background: rgba(30, 201, 129, 0.16); color: var(--ok); border-color: rgba(30, 201, 129, 0.45); }
+    .btn.danger { color: var(--danger); border-color: rgba(255, 77, 106, 0.35); padding: 6px 10px; font-size: 0.8rem; }
+    .btn.sm { padding: 6px 10px; font-size: 0.8rem; }
+    .btn.active-storage { border-color: var(--accent-2); background: rgba(0, 194, 255, 0.14); }
 
     .dropzone {
       border: 2px dashed var(--border);
       border-radius: var(--radius);
-      padding: 26px 16px;
+      padding: 24px 16px;
       text-align: center;
       background: rgba(11, 16, 32, 0.45);
       transition: border-color 0.15s ease, background 0.15s ease;
     }
-    .dropzone.dragover {
-      border-color: var(--accent-2);
-      background: rgba(0, 194, 255, 0.08);
-    }
-    .drop-title {
-      font-size: 1.05rem;
-      font-weight: 700;
-      margin-bottom: 6px;
-    }
-    .drop-actions {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 10px;
-      margin-top: 14px;
-    }
+    .dropzone.dragover { border-color: var(--accent-2); background: rgba(0, 194, 255, 0.08); }
+    .drop-title { font-size: 1.05rem; font-weight: 700; margin-bottom: 6px; }
+    .drop-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 14px; }
     .mode-row {
       margin-top: 14px;
       display: flex;
       flex-wrap: wrap;
       justify-content: center;
       align-items: center;
-      gap: 14px;
+      gap: 16px;
       font-size: 0.85rem;
       color: var(--muted);
     }
-    .mode-row label {
-      display: inline-flex;
+    .mode-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+    .url-install {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(42, 57, 100, 0.6);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
       align-items: center;
-      gap: 6px;
-      cursor: pointer;
+    }
+    .url-install input {
+      flex: 1;
+      min-width: 220px;
+      background: #0b1020;
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.88rem;
     }
 
     .progress-box {
@@ -188,35 +156,11 @@
       padding: 12px;
     }
     .progress-box.visible { display: block; }
-    .progress-top {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      font-size: 0.88rem;
-      margin-bottom: 8px;
-      flex-wrap: wrap;
-    }
-    .bar-bg {
-      height: 10px;
-      background: #0b1020;
-      border-radius: 999px;
-      overflow: hidden;
-    }
-    .bar-fill {
-      height: 100%;
-      width: 0%;
-      background: linear-gradient(90deg, var(--accent), var(--accent-2));
-      transition: width 0.12s linear;
-    }
+    .progress-top { display: flex; justify-content: space-between; gap: 8px; font-size: 0.88rem; margin-bottom: 8px; flex-wrap: wrap; }
+    .bar-bg { height: 10px; background: #0b1020; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.12s linear; }
 
-    .toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 12px;
-    }
+    .toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
     .breadcrumbs {
       display: flex;
       flex-wrap: wrap;
@@ -231,61 +175,29 @@
       flex: 1;
       min-width: 220px;
     }
-    .crumb {
-      color: var(--accent-2);
-      cursor: pointer;
-      text-decoration: none;
-    }
+    .crumb { color: var(--accent-2); cursor: pointer; text-decoration: none; }
     .crumb:hover { text-decoration: underline; }
 
-    .file-list {
-      width: 100%;
-      border-collapse: collapse;
-    }
-    .file-list th, .file-list td {
-      text-align: left;
-      padding: 10px 8px;
-      border-bottom: 1px solid rgba(42, 57, 100, 0.55);
-      font-size: 0.9rem;
-    }
-    .file-list th {
-      color: var(--muted);
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .name-cell {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      word-break: break-word;
-    }
-    .name-link {
-      color: var(--text);
-      font-weight: 600;
-      cursor: pointer;
-    }
+    .file-list { width: 100%; border-collapse: collapse; }
+    .file-list th, .file-list td { text-align: left; padding: 10px 8px; border-bottom: 1px solid rgba(42, 57, 100, 0.55); font-size: 0.9rem; }
+    .file-list th { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .name-cell { display: flex; align-items: center; gap: 8px; word-break: break-word; }
+    .name-link { color: var(--text); font-weight: 600; cursor: pointer; }
     .name-link.dir { color: var(--accent-2); }
-    .pkg-tag {
+    .pkg-tag, .part-tag {
       font-size: 0.7rem;
       font-weight: 700;
       padding: 2px 6px;
       border-radius: 5px;
-      background: rgba(30, 201, 129, 0.16);
-      color: var(--ok);
-      border: 1px solid rgba(30, 201, 129, 0.35);
     }
-    .actions-cell {
-      display: flex;
-      gap: 6px;
-      justify-content: flex-end;
-      flex-wrap: wrap;
-    }
+    .pkg-tag { background: rgba(30, 201, 129, 0.16); color: var(--ok); border: 1px solid rgba(30, 201, 129, 0.35); }
+    .part-tag { background: rgba(245, 166, 35, 0.16); color: var(--warn); border: 1px solid rgba(245, 166, 35, 0.35); }
+    .actions-cell { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
     .log {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-size: 0.8rem;
       color: var(--muted);
-      max-height: 130px;
+      max-height: 150px;
       overflow-y: auto;
       white-space: pre-wrap;
       margin: 0;
@@ -317,10 +229,10 @@
 
     <section class="card">
       <div class="dropzone" id="dropzone">
-        <div class="drop-title">Arrastra archivos o carpetas completas aquí</div>
+        <div class="drop-title">Arrastra archivos pesados (hasta 100+ GB) o carpetas completas</div>
         <div class="sub">
-          Archivos grandes (<code>.pkg</code>, video, ISO) van en stream binario directo.<br />
-          Carpetas y lotes pequeños se empaquetan al vuelo en <code>.tar</code> sin compresión para máxima velocidad.
+          Archivos grandes se envían en bloques de <strong>32 MB reanudables</strong> (si se corta la red, continúa desde donde quedó).<br />
+          Carpetas y lotes pequeños se empaquetan al vuelo en <code>.tar</code> sin compresión.
         </div>
         <div class="drop-actions">
           <button class="btn primary" id="pickFilesBtn">Elegir Archivos</button>
@@ -328,12 +240,21 @@
         </div>
         <div class="mode-row">
           <label>
+            <input type="checkbox" id="autoInstallChk" checked />
+            Auto-instalar <code>.pkg</code> en PS4 al terminar subida
+          </label>
+          <label>
             <input type="checkbox" id="autoTarChk" checked />
-            Usar Turbo <code>.tar</code> automático cuando subo más de 3 archivos
+            Turbo <code>.tar</code> automático si subo más de 3 archivos
           </label>
         </div>
         <input type="file" id="fileInput" multiple hidden />
         <input type="file" id="dirInput" webkitdirectory directory multiple hidden />
+      </div>
+
+      <div class="url-install">
+        <input type="url" id="pkgUrlInput" placeholder="Instalar .pkg directo por HTTP sin copiar antes (ej. http://192.168.1.100:8090/juego.pkg)" />
+        <button class="btn ok sm" id="installUrlBtn">Instalar PKG desde URL</button>
       </div>
 
       <div class="progress-box" id="progressBox">
@@ -376,6 +297,9 @@
   </div>
 
   <script>
+    const CHUNK_SIZE = 32 * 1024 * 1024; // 32 MB resumable slices
+    const MAX_RETRIES = 5;
+
     const state = {
       currentPath: '/data',
       storages: [],
@@ -401,6 +325,16 @@
         idx++;
       }
       return `${val.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+    }
+
+    function fmtEta(seconds) {
+      if (!isFinite(seconds) || seconds < 0) return '--';
+      const s = Math.round(seconds);
+      if (s < 60) return `${s}s`;
+      const m = Math.floor(s / 60);
+      if (m < 60) return `${m}m ${s % 60}s`;
+      const h = Math.floor(m / 60);
+      return `${h}h ${m % 60}m`;
     }
 
     function joinPath(base, name) {
@@ -465,8 +399,7 @@
       for (const part of parts) {
         accum += '/' + part;
         const target = accum;
-        const sep = document.createTextNode(' / ');
-        box.appendChild(sep);
+        box.appendChild(document.createTextNode(' / '));
         const link = document.createElement('span');
         link.className = 'crumb';
         link.textContent = part;
@@ -480,6 +413,38 @@
       renderStorages();
       renderBreadcrumbs();
       await loadList();
+    }
+
+    async function installPkgTarget(target, deleteAfter = false) {
+      try {
+        log(`Iniciando instalación PKG: ${target}`);
+        const q = new URLSearchParams({
+          target,
+          delete_after: deleteAfter ? '1' : '0',
+        });
+        const res = await fetch('/api/install-pkg?' + q.toString(), { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Error instalando PKG');
+        log(`Instalación iniciada en PS4 (task_id=${data.task_id}). Revisa tus notificaciones en la consola.`);
+        alert(`Instalación iniciada en PS4 (task_id=${data.task_id}).`);
+      } catch (err) {
+        log('Error instalando PKG: ' + err.message);
+        alert('Error instalando PKG: ' + err.message);
+      }
+    }
+
+    async function computeChecksum(fullPath) {
+      try {
+        log(`Calculando SHA-256 en PS4 para ${fullPath}...`);
+        const res = await fetch('/api/checksum?path=' + encodeURIComponent(fullPath));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Error calculando SHA-256');
+        log(`SHA-256 (${fullPath}): ${data.sha256}`);
+        alert(`Archivo: ${fullPath}\nTamaño: ${fmtBytes(data.size)}\nSHA-256:\n${data.sha256}`);
+      } catch (err) {
+        log('Error SHA-256: ' + err.message);
+        alert('Error: ' + err.message);
+      }
     }
 
     async function loadList() {
@@ -513,8 +478,11 @@
 
         for (const item of entries) {
           const full = joinPath(state.currentPath, item.name);
-          const tr = document.createElement('tr');
+          const lower = item.name.toLowerCase();
+          const isPkg = !item.is_dir && lower.endsWith('.pkg');
+          const isPart = !item.is_dir && lower.endsWith('.part');
 
+          const tr = document.createElement('tr');
           const tdName = document.createElement('td');
           const cell = document.createElement('div');
           cell.className = 'name-cell';
@@ -529,10 +497,15 @@
           };
           cell.appendChild(icon);
           cell.appendChild(link);
-          if (!item.is_dir && item.name.toLowerCase().endsWith('.pkg')) {
+          if (isPkg) {
             const tag = document.createElement('span');
             tag.className = 'pkg-tag';
             tag.textContent = 'PKG';
+            cell.appendChild(tag);
+          } else if (isPart) {
+            const tag = document.createElement('span');
+            tag.className = 'part-tag';
+            tag.textContent = 'PARCIAL';
             cell.appendChild(tag);
           }
           tdName.appendChild(cell);
@@ -545,6 +518,22 @@
           const actWrap = document.createElement('div');
           actWrap.className = 'actions-cell';
 
+          if (isPkg) {
+            const instBtn = document.createElement('button');
+            instBtn.className = 'btn ok sm';
+            instBtn.textContent = 'Instalar PKG';
+            instBtn.onclick = () => installPkgTarget(full, false);
+            actWrap.appendChild(instBtn);
+          }
+
+          if (!item.is_dir && !isPart) {
+            const shaBtn = document.createElement('button');
+            shaBtn.className = 'btn sm';
+            shaBtn.textContent = 'SHA-256';
+            shaBtn.onclick = () => computeChecksum(full);
+            actWrap.appendChild(shaBtn);
+          }
+
           const dlBtn = document.createElement('button');
           dlBtn.className = 'btn sm';
           dlBtn.textContent = item.is_dir ? 'Descargar .tar' : 'Descargar';
@@ -554,6 +543,7 @@
               : '/api/download?path=' + encodeURIComponent(full);
             window.location.href = url;
           };
+          actWrap.appendChild(dlBtn);
 
           const delBtn = document.createElement('button');
           delBtn.className = 'btn danger';
@@ -562,11 +552,9 @@
             if (!confirm(`¿Borrar "${item.name}"?`)) return;
             await deleteEntry(full);
           };
-
-          actWrap.appendChild(dlBtn);
           actWrap.appendChild(delBtn);
-          tdAct.appendChild(actWrap);
 
+          tdAct.appendChild(actWrap);
           tr.appendChild(tdName);
           tr.appendChild(tdSize);
           tr.appendChild(tdAct);
@@ -631,8 +619,8 @@
       writeOctal(hdr, 116, 8, 0);
       writeOctal(hdr, 124, 12, isDir ? 0 : size);
       writeOctal(hdr, 136, 12, mtimeSec);
-      for (let i = 148; i < 156; i++) hdr[i] = 32; // spaces for checksum
-      hdr[156] = isDir ? 53 : 48; // '5' or '0'
+      for (let i = 148; i < 156; i++) hdr[i] = 32;
+      hdr[156] = isDir ? 53 : 48;
       writeAscii(hdr, 257, 6, 'ustar\0');
       writeAscii(hdr, 263, 2, '00');
       if (prefix) writeAscii(hdr, 345, 155, prefix);
@@ -647,7 +635,6 @@
     }
 
     function buildTarBlob(items) {
-      // items: Array<{ relPath: string, file: File }>
       const parts = [];
       const createdDirs = new Set();
       let totalBytes = 0;
@@ -680,44 +667,117 @@
       return { blob: new Blob(parts, { type: 'application/x-tar' }), totalBytes };
     }
 
-    function setProgress(visible, label, pct, mbps) {
+    function setProgress(visible, label, pct, mbps, etaSec = null) {
       const box = $('progressBox');
       box.classList.toggle('visible', visible);
       if (!visible) return;
       $('progressLabel').textContent = label;
-      $('progressStats').textContent = `${pct.toFixed(1)}% · ${mbps.toFixed(2)} MB/s (${(mbps * 8).toFixed(1)} Mbps)`;
+      const etaTxt = etaSec !== null ? ` · ETA ${fmtEta(etaSec)}` : '';
+      $('progressStats').textContent = `${pct.toFixed(1)}% · ${mbps.toFixed(2)} MB/s (${(mbps * 8).toFixed(1)} Mbps)${etaTxt}`;
       $('progressBar').style.width = `${Math.min(100, Math.max(0, pct))}%`;
     }
 
-    function uploadXhr(url, body, label) {
+    function uploadXhr(url, body, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        const t0 = performance.now();
         xhr.open('POST', url, true);
         xhr.upload.onprogress = (e) => {
-          if (!e.lengthComputable) return;
-          const elapsed = Math.max(0.001, (performance.now() - t0) / 1000);
-          const mbps = (e.loaded / (1024 * 1024)) / elapsed;
-          const pct = (e.loaded / e.total) * 100;
-          setProgress(true, label, pct, mbps);
+          if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
         };
         xhr.onload = () => {
-          const elapsed = Math.max(0.001, (performance.now() - t0) / 1000);
           try {
             const data = JSON.parse(xhr.responseText || '{}');
-            if (xhr.status >= 200 && xhr.status < 300) {
-              resolve({ data, elapsed });
-            } else {
-              reject(new Error(data.error || `HTTP ${xhr.status}`));
-            }
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+            else reject(new Error(data.error || `HTTP ${xhr.status}`));
           } catch {
-            if (xhr.status >= 200 && xhr.status < 300) resolve({ data: {}, elapsed });
+            if (xhr.status >= 200 && xhr.status < 300) resolve({});
             else reject(new Error(`HTTP ${xhr.status}`));
           }
         };
         xhr.onerror = () => reject(new Error('Error de red durante la transferencia'));
         xhr.send(body);
       });
+    }
+
+    async function uploadFileResumable(file, destDir, idxLabel) {
+      const fname = file.name;
+      const total = file.size;
+      const autoinstall = $('autoInstallChk').checked && fname.toLowerCase().endsWith('.pkg');
+
+      let offset = 0;
+      const stRes = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
+      if (stRes.ok) {
+        const st = await stRes.json();
+        if (st.part_size > 0 && st.part_size < total && st.total_size === total) {
+          const resume = confirm(
+            `Se encontró una subida previa de "${fname}" (${fmtBytes(st.part_size)} / ${fmtBytes(total)}).\n\n¿Aceptar para REANUDAR desde ahí? (Cancelar = empezar de cero)`
+          );
+          if (resume) {
+            offset = st.part_size;
+            log(`Reanudando ${fname} desde ${fmtBytes(offset)} / ${fmtBytes(total)}`);
+          } else {
+            await fetch(`/api/upload-part?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`, { method: 'DELETE' });
+          }
+        }
+      }
+
+      if (total === 0) {
+        const q = new URLSearchParams({ path: destDir, name: fname });
+        await uploadXhr(`/api/upload?${q.toString()}`, file, null);
+        return;
+      }
+
+      const sessionStart = performance.now();
+      const startOffset = offset;
+      let lastRes = {};
+
+      while (offset < total) {
+        const end = Math.min(total, offset + CHUNK_SIZE);
+        const slice = file.slice(offset, end);
+        const q = new URLSearchParams({
+          path: destDir,
+          name: fname,
+          offset: String(offset),
+          total: String(total),
+          autoinstall: autoinstall ? '1' : '0',
+        });
+
+        let attempt = 0;
+        while (true) {
+          try {
+            lastRes = await uploadXhr(`/api/upload?${q.toString()}`, slice, (loaded) => {
+              const cur = offset + loaded;
+              const sentSession = cur - startOffset;
+              const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
+              const mbps = (sentSession / (1024 * 1024)) / elapsed;
+              const bytesPerSec = sentSession / elapsed;
+              const eta = bytesPerSec > 0 ? (total - cur) / bytesPerSec : null;
+              setProgress(true, `${idxLabel} ${fname}`, (cur / total) * 100, mbps, eta);
+            });
+            break;
+          } catch (err) {
+            attempt++;
+            if (attempt > MAX_RETRIES) throw err;
+            const waitMs = Math.min(8000, 1000 * attempt);
+            log(`Corte en ${fname} @ ${fmtBytes(offset)}. Reintento ${attempt}/${MAX_RETRIES} en ${waitMs / 1000}s...`);
+            await new Promise((r) => setTimeout(r, waitMs));
+          }
+        }
+        offset = end;
+      }
+
+      const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
+      const speed = ((total - startOffset) / (1024 * 1024)) / elapsed;
+      setProgress(true, `Completado ${fname}`, 100, speed, 0);
+      log(`Subido ${fname} (${fmtBytes(total)}) en ${elapsed.toFixed(2)}s @ ${speed.toFixed(2)} MB/s`);
+
+      if (lastRes.install_attempted) {
+        if (lastRes.install_ok) {
+          log(`Auto-instalación PKG iniciada en PS4 (task_id=${lastRes.task_id})`);
+        } else {
+          log(`Aviso auto-instalación PKG: ${lastRes.install_error || 'no disponible'}`);
+        }
+      }
     }
 
     async function handleUploadItems(items, forceTar) {
@@ -731,19 +791,20 @@
           log(`Empaquetando ${items.length} archivo(s) en stream Turbo .tar -> ${state.currentPath}`);
           const { blob, totalBytes } = buildTarBlob(items);
           const url = `/api/upload-tar?path=${encodeURIComponent(state.currentPath)}`;
-          const { data, elapsed } = await uploadXhr(url, blob, `Turbo .tar (${items.length} archivos)`);
+          const t0 = performance.now();
+          const data = await uploadXhr(url, blob, (loaded, total) => {
+            const elapsed = Math.max(0.001, (performance.now() - t0) / 1000);
+            const mbps = (loaded / (1024 * 1024)) / elapsed;
+            const eta = loaded > 0 ? ((total - loaded) / (loaded / elapsed)) : null;
+            setProgress(true, `Turbo .tar (${items.length} archivos)`, (loaded / total) * 100, mbps, eta);
+          });
+          const elapsed = Math.max(0.001, (performance.now() - t0) / 1000);
           const speed = (totalBytes / (1024 * 1024)) / elapsed;
-          setProgress(true, 'Completado', 100, speed);
+          setProgress(true, 'Completado', 100, speed, 0);
           log(`Turbo .tar completado: ${data.files || items.length} archivos (${fmtBytes(totalBytes)}) en ${elapsed.toFixed(2)}s @ ${speed.toFixed(2)} MB/s`);
         } else {
           for (let i = 0; i < items.length; i++) {
-            const { file, relPath } = items[i];
-            const fname = relPath.split('/').pop();
-            const url = `/api/upload?path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(fname)}`;
-            const { elapsed } = await uploadXhr(url, file, `[${i + 1}/${items.length}] ${fname}`);
-            const speed = (file.size / (1024 * 1024)) / elapsed;
-            setProgress(true, `Completado ${fname}`, 100, speed);
-            log(`Subido ${fname} (${fmtBytes(file.size)}) en ${elapsed.toFixed(2)}s @ ${speed.toFixed(2)} MB/s`);
+            await uploadFileResumable(items[i].file, state.currentPath, `[${i + 1}/${items.length}]`);
           }
         }
         await loadList();
@@ -782,10 +843,14 @@
       return [];
     }
 
-    // Event bindings
     $('pickFilesBtn').onclick = () => $('fileInput').click();
     $('pickDirBtn').onclick = () => $('dirInput').click();
     $('refreshBtn').onclick = () => { loadStatus(); loadList(); };
+    $('installUrlBtn').onclick = () => {
+      const url = $('pkgUrlInput').value.trim();
+      if (!url) return alert('Pega una URL http://... hacia el archivo .pkg');
+      installPkgTarget(url, false);
+    };
     $('downloadDirBtn').onclick = () => {
       window.location.href = '/api/download-tar?path=' + encodeURIComponent(state.currentPath);
     };

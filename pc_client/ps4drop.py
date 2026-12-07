@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-PS4 TurboDrop - PC Client, GoldHEN Turbo FTP uploader, and Local Mock Server.
+PS4 TurboDrop - PC Client, Direct PKG Installer Server, GoldHEN Turbo FTP, and Local Mock Server.
 Zero external dependencies (Python 3 standard library only).
 """
 
 import argparse
 import ftplib
+import hashlib
 import http.client
 import io
 import json
@@ -23,9 +24,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Tuple
 
-CHUNK_SIZE = 1024 * 1024  # 1 MB streaming chunks
+CHUNK_SIZE = 1024 * 1024          # 1 MB socket/disk streaming buffer
+UPLOAD_SLICE_SIZE = 32 * 1024 * 1024  # 32 MB resumable HTTP slice size
+MAX_UPLOAD_RETRIES = 5
 DEFAULT_HTTP_PORT = 8080
 DEFAULT_FTP_PORT = 2121
+DEFAULT_SERVE_PORT = 8090
 
 
 def fmt_bytes(num: int) -> str:
@@ -37,13 +41,39 @@ def fmt_bytes(num: int) -> str:
     return f"{num} B"
 
 
-def _local_ip() -> str:
+def _local_ip(target_host: Optional[str] = None) -> str:
     try:
+        probe = target_host or "192.0.2.1"
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("192.0.2.1", 80))
+            s.connect((probe, 80))
             return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            buf = fh.read(CHUNK_SIZE)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def read_pkg_header(pkg_path: Path) -> Tuple[str, int]:
+    """Validate PS4 PKG magic (\\x7fCNT) and extract 36-byte Content ID at offset 0x40."""
+    size = pkg_path.stat().st_size
+    with pkg_path.open("rb") as fh:
+        hdr = fh.read(0x68)
+    if len(hdr) < 0x68 or hdr[0:4] != b"\x7fCNT":
+        raise ValueError(f"{pkg_path.name} no tiene cabecera PS4 PKG valida (\\x7fCNT)")
+    raw_cid = hdr[0x40:0x64].split(b"\x00", 1)[0]
+    cid = raw_cid.decode("ascii", errors="ignore").strip()
+    if not cid:
+        raise ValueError("No se pudo leer CONTENT_ID del .pkg")
+    return cid, size
 
 
 def sanitize_rel_path(rel_path: str) -> Optional[str]:
@@ -55,6 +85,28 @@ def sanitize_rel_path(rel_path: str) -> Optional[str]:
     if not parts or any(p == ".." for p in parts):
         return None
     return "/".join(parts)
+
+
+def parse_range_header(range_hdr: Optional[str], file_size: int) -> Optional[Tuple[int, int]]:
+    if not range_hdr or not range_hdr.startswith("bytes="):
+        return None
+    spec = range_hdr[6:].split(",", 1)[0].strip()
+    if "-" not in spec or file_size == 0:
+        raise ValueError("Rango invalido")
+    left, right = spec.split("-", 1)
+    if left == "":
+        suffix = int(right)
+        if suffix <= 0:
+            raise ValueError("Rango invalido")
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(left)
+        end = int(right) if right else (file_size - 1)
+        if start >= file_size or end < start:
+            raise ValueError("Rango fuera de limite")
+        end = min(end, file_size - 1)
+    return start, end
 
 
 class MockPS4Filesystem:
@@ -97,13 +149,11 @@ class MockPS4Filesystem:
 
 
 def iter_tar_stream(source_dir: Path) -> Tuple[int, Iterator[bytes]]:
-    """
-    Compute exact USTAR .tar byte length first, then yield chunks without temp files.
-    """
+    """Compute exact USTAR .tar byte length first, then yield chunks without temp files."""
     source_dir = source_dir.resolve()
     root_name = source_dir.name
     entries: List[Tuple[str, Path, bool, int, int]] = []
-    total_size = 1024  # 2 EOF zero blocks
+    total_size = 1024
 
     def add_entry(arcname: str, path: Path, is_dir: bool) -> None:
         nonlocal total_size
@@ -188,7 +238,6 @@ def extract_tar_stream(stream, dest_dir: Path, content_length: int) -> Tuple[int
         is_dir = typeflag == "5" or full_rel.endswith("/")
 
         if safe_rel is None:
-            # Skip invalid or empty paths safely while advancing stream
             skip = ((file_size + 511) // 512) * 512
             while skip > 0:
                 discard = read_exact(min(CHUNK_SIZE, skip))
@@ -255,7 +304,7 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
             if route == "/api/status":
                 self._send_json(200, {
                     "app": "PS4 TurboDrop (Mock)",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                     "ip": _local_ip(),
                     "port": port,
                     "sandbox_escaped": True,
@@ -273,6 +322,8 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                         return
                     entries = []
                     for entry in target.iterdir():
+                        if entry.name.endswith(".part.meta"):
+                            continue
                         try:
                             st = entry.stat()
                             entries.append({
@@ -288,6 +339,48 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if route == "/api/upload-status":
+                vpath = qs.get("path", ["/data"])[0]
+                name = os.path.basename(qs.get("name", [""])[0])
+                if not name or name in (".", ".."):
+                    self._send_json(400, {"error": "Nombre de archivo invalido"})
+                    return
+                try:
+                    dest_dir = fs.resolve(vpath)
+                    final_p = dest_dir / name
+                    part_p = dest_dir / f"{name}.part"
+                    meta_p = dest_dir / f"{name}.part.meta"
+                    exists_final = final_p.is_file()
+                    final_size = final_p.stat().st_size if exists_final else 0
+                    part_size = part_p.stat().st_size if part_p.is_file() else 0
+                    total_size = int(meta_p.read_text().strip()) if meta_p.is_file() else 0
+                    self._send_json(200, {
+                        "exists_final": exists_final,
+                        "final_size": final_size,
+                        "part_size": part_size,
+                        "total_size": total_size,
+                    })
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
+            if route == "/api/checksum":
+                vpath = qs.get("path", [""])[0]
+                try:
+                    target = fs.resolve(vpath)
+                    if not target.is_file():
+                        self._send_json(404, {"error": "Archivo no encontrado"})
+                        return
+                    self._send_json(200, {
+                        "ok": True,
+                        "path": vpath,
+                        "size": target.stat().st_size,
+                        "sha256": sha256_file(target),
+                    })
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
             if route == "/api/download":
                 vpath = qs.get("path", [""])[0]
                 try:
@@ -296,18 +389,36 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                         self._send_json(404, {"error": "Archivo no encontrado"})
                         return
                     size = target.stat().st_size
-                    self.send_response(200)
+                    try:
+                        rng = parse_range_header(self.headers.get("Range"), size)
+                    except ValueError:
+                        self._send_json(416, {"error": "Rango invalido"})
+                        return
+
+                    if rng is not None:
+                        start, end = rng
+                        send_len = end - start + 1
+                        self.send_response(206)
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    else:
+                        start, send_len = 0, size
+                        self.send_response(200)
+
                     self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
-                    self.send_header("Content-Length", str(size))
+                    self.send_header("Content-Length", str(send_len))
                     self.send_header("Connection", "close")
                     self.end_headers()
                     with target.open("rb") as fh:
-                        while True:
-                            chunk = fh.read(CHUNK_SIZE)
+                        fh.seek(start)
+                        left = send_len
+                        while left > 0:
+                            chunk = fh.read(min(CHUNK_SIZE, left))
                             if not chunk:
                                 break
                             self.wfile.write(chunk)
+                            left -= len(chunk)
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
                 return
@@ -349,18 +460,53 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                     self._send_json(400, {"error": str(exc)})
                 return
 
+            if route == "/api/install-pkg":
+                target_val = qs.get("target", [""])[0]
+                if not target_val:
+                    self._send_json(400, {"error": "Falta parametro target"})
+                    return
+                if target_val.startswith("/"):
+                    try:
+                        local_pkg = fs.resolve(target_val)
+                        read_pkg_header(local_pkg)
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                        return
+                elif not (target_val.startswith("http://") or target_val.startswith("https://")):
+                    self._send_json(400, {"error": "Ruta o URL invalida"})
+                    return
+                self._send_json(200, {"ok": True, "task_id": 1})
+                return
+
             if route == "/api/upload":
                 vpath = qs.get("path", ["/data"])[0]
                 name = os.path.basename(qs.get("name", ["upload.bin"])[0])
+                offset = int(qs.get("offset", ["0"])[0])
+                total = int(qs.get("total", ["0"])[0])
+                expected_sha = qs.get("sha256", [""])[0].strip().lower()
+                autoinstall = qs.get("autoinstall", ["0"])[0] in ("1", "true")
                 if not name or name in (".", ".."):
                     self._send_json(400, {"error": "Nombre de archivo inválido"})
                     return
                 try:
                     dest_dir = fs.resolve(vpath)
                     dest_dir.mkdir(parents=True, exist_ok=True)
-                    target = dest_dir / name
+                    final_p = dest_dir / name
+                    part_p = dest_dir / f"{name}.part"
+                    meta_p = dest_dir / f"{name}.part.meta"
+                    chunked = total > 0
+                    write_p = part_p if chunked else final_p
+
+                    if chunked and offset > 0:
+                        if not part_p.is_file() or part_p.stat().st_size < offset:
+                            self._send_json(409, {"error": "Offset excede tamano parcial"})
+                            return
+
+                    mode = "wb" if (not chunked or offset == 0) else "r+b"
                     written = 0
-                    with target.open("wb") as out:
+                    with write_p.open(mode) as out:
+                        if chunked and offset > 0:
+                            out.seek(offset)
                         remaining = content_len
                         while remaining > 0:
                             chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
@@ -369,13 +515,50 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                             out.write(chunk)
                             written += len(chunk)
                             remaining -= len(chunk)
+
+                    if chunked:
+                        meta_p.write_text(f"{total}\n", encoding="utf-8")
+
+                    completed = (not chunked) or (offset + written >= total)
+                    actual_sha = ""
+                    if completed and expected_sha:
+                        actual_sha = sha256_file(write_p)
+                        if actual_sha != expected_sha:
+                            self._send_json(422, {"error": "SHA-256 no coincide"})
+                            return
+
+                    if chunked and completed:
+                        write_p.replace(final_p)
+                        meta_p.unlink(missing_ok=True)
+
+                    install_attempted = False
+                    install_ok = False
+                    install_err = ""
+                    task_id = -1
+                    if completed and autoinstall and name.lower().endswith(".pkg"):
+                        install_attempted = True
+                        try:
+                            read_pkg_header(final_p)
+                            install_ok = True
+                            task_id = 1
+                        except Exception as exc:
+                            install_err = str(exc)
+
                     elapsed = max(0.001, time.monotonic() - t0)
                     mbps = (written / (1024 * 1024)) / elapsed
                     self._send_json(200, {
                         "ok": True,
+                        "completed": completed,
+                        "offset": offset + written,
                         "bytes": written,
+                        "total": total if chunked else written,
                         "elapsed_ms": int(elapsed * 1000),
                         "mbps": round(mbps, 2),
+                        "sha256": actual_sha,
+                        "install_attempted": install_attempted,
+                        "install_ok": install_ok,
+                        "task_id": task_id,
+                        "install_error": install_err,
                     })
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -403,6 +586,18 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
 
         def do_DELETE(self) -> None:
             route, qs = self._query()
+            if route == "/api/upload-part":
+                vpath = qs.get("path", ["/data"])[0]
+                name = os.path.basename(qs.get("name", [""])[0])
+                try:
+                    dest_dir = fs.resolve(vpath)
+                    (dest_dir / f"{name}.part").unlink(missing_ok=True)
+                    (dest_dir / f"{name}.part.meta").unlink(missing_ok=True)
+                    self._send_json(200, {"ok": True})
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                return
+
             if route != "/api/file":
                 self._send_json(404, {"error": "Ruta no encontrada"})
                 return
@@ -433,7 +628,7 @@ def run_mock_server(port: int, root: Path) -> None:
     handler = make_mock_handler(fs, web_html, port)
     server = ThreadingHTTPServer(("0.0.0.0", port), handler)
     ip = _local_ip()
-    print(f"PS4 TurboDrop Mock listo en:")
+    print("PS4 TurboDrop Mock listo en:")
     print(f"  Local:   http://127.0.0.1:{port}")
     print(f"  Red LAN: http://{ip}:{port}  (abre esta URL en tu celular)")
     print(f"  Carpeta simulada: {fs.root_dir}")
@@ -453,31 +648,33 @@ def _print_progress(label: str, sent: int, total: int, start_ts: float) -> None:
     sys.stdout.flush()
 
 
-def send_to_ps4(host: str, port: int, source: Path, dest_dir: str) -> None:
+def _http_json(host: str, port: int, method: str, path: str) -> Tuple[int, Dict]:
+    conn = http.client.HTTPConnection(host, port, timeout=60)
+    conn.request(method, path)
+    resp = conn.getresponse()
+    raw = resp.read().decode("utf-8", errors="replace")
+    conn.close()
+    return resp.status, json.loads(raw or "{}")
+
+
+def send_to_ps4(
+    host: str,
+    port: int,
+    source: Path,
+    dest_dir: str,
+    resume: bool = True,
+    verify: bool = False,
+    autoinstall: bool = False,
+    slice_size: int = UPLOAD_SLICE_SIZE,
+) -> Dict:
     source = source.resolve()
     if not source.exists():
         raise FileNotFoundError(f"No existe: {source}")
 
-    conn = http.client.HTTPConnection(host, port, timeout=60)
-    t0 = time.monotonic()
-    sent = 0
-
-    if source.is_file():
-        total = source.stat().st_size
-        q = urllib.parse.urlencode({"path": dest_dir, "name": source.name})
-        conn.putrequest("POST", f"/api/upload?{q}")
-        conn.putheader("Content-Type", "application/octet-stream")
-        conn.putheader("Content-Length", str(total))
-        conn.endheaders()
-        with source.open("rb") as fh:
-            while True:
-                chunk = fh.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                conn.send(chunk)
-                sent += len(chunk)
-                _print_progress(source.name, sent, total, t0)
-    else:
+    if source.is_dir():
+        conn = http.client.HTTPConnection(host, port, timeout=60)
+        t0 = time.monotonic()
+        sent = 0
         total, gen = iter_tar_stream(source)
         q = urllib.parse.urlencode({"path": dest_dir})
         conn.putrequest("POST", f"/api/upload-tar?{q}")
@@ -488,32 +685,136 @@ def send_to_ps4(host: str, port: int, source: Path, dest_dir: str) -> None:
             conn.send(chunk)
             sent += len(chunk)
             _print_progress(f"Turbo .tar ({source.name})", sent, total, t0)
+        print()
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        if resp.status >= 300:
+            raise RuntimeError(f"Error HTTP {resp.status}: {body}")
+        print(f"Respuesta PS4: {body}")
+        return json.loads(body or "{}")
+
+    total = source.stat().st_size
+    expected_sha = ""
+    if verify:
+        print(f"Calculando SHA-256 local de {source.name}...")
+        expected_sha = sha256_file(source)
+
+    offset = 0
+    if resume and total > 0:
+        q_st = urllib.parse.urlencode({"path": dest_dir, "name": source.name})
+        st_code, st_data = _http_json(host, port, "GET", f"/api/upload-status?{q_st}")
+        if st_code == 200 and st_data.get("part_size", 0) > 0 and st_data.get("total_size") == total:
+            part_sz = int(st_data["part_size"])
+            if 0 < part_sz < total:
+                offset = part_sz
+                print(f"Reanudando {source.name} desde {fmt_bytes(offset)} / {fmt_bytes(total)}")
+    elif not resume and total > 0:
+        q_del = urllib.parse.urlencode({"path": dest_dir, "name": source.name})
+        _http_json(host, port, "DELETE", f"/api/upload-part?{q_del}")
+
+    if total == 0:
+        conn = http.client.HTTPConnection(host, port, timeout=60)
+        q = urllib.parse.urlencode({"path": dest_dir, "name": source.name})
+        conn.putrequest("POST", f"/api/upload?{q}")
+        conn.putheader("Content-Length", "0")
+        conn.endheaders()
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        return json.loads(body or "{}")
+
+    t0 = time.monotonic()
+    start_offset = offset
+    last_data: Dict = {}
+
+    with source.open("rb") as fh:
+        while offset < total:
+            cur_slice = min(slice_size, total - offset)
+            is_last = (offset + cur_slice >= total)
+            params = {
+                "path": dest_dir,
+                "name": source.name,
+                "offset": str(offset),
+                "total": str(total),
+            }
+            if is_last and expected_sha:
+                params["sha256"] = expected_sha
+            if is_last and autoinstall:
+                params["autoinstall"] = "1"
+            q = urllib.parse.urlencode(params)
+
+            attempt = 0
+            while True:
+                conn = None
+                try:
+                    fh.seek(offset)
+                    conn = http.client.HTTPConnection(host, port, timeout=120)
+                    conn.putrequest("POST", f"/api/upload?{q}")
+                    conn.putheader("Content-Type", "application/octet-stream")
+                    conn.putheader("Content-Length", str(cur_slice))
+                    conn.endheaders()
+
+                    left = cur_slice
+                    sent_in_slice = 0
+                    while left > 0:
+                        chunk = fh.read(min(CHUNK_SIZE, left))
+                        if not chunk:
+                            break
+                        conn.send(chunk)
+                        sent_in_slice += len(chunk)
+                        left -= len(chunk)
+                        _print_progress(
+                            source.name,
+                            (offset + sent_in_slice) - start_offset,
+                            total - start_offset,
+                            t0,
+                        )
+                    resp = conn.getresponse()
+                    body = resp.read().decode("utf-8", errors="replace")
+                    conn.close()
+                    if resp.status >= 300:
+                        raise RuntimeError(f"Error HTTP {resp.status}: {body}")
+                    last_data = json.loads(body or "{}")
+                    break
+                except (OSError, http.client.HTTPException) as exc:
+                    if conn:
+                        conn.close()
+                    attempt += 1
+                    if attempt > MAX_UPLOAD_RETRIES:
+                        raise RuntimeError(f"Fallo tras {MAX_UPLOAD_RETRIES} reintentos: {exc}") from exc
+                    wait_s = min(8, attempt * 2)
+                    print(f"\nCorte de red @ {fmt_bytes(offset)} ({exc}). Reintentando en {wait_s}s...")
+                    time.sleep(wait_s)
+            offset += cur_slice
 
     print()
-    resp = conn.getresponse()
-    body = resp.read().decode("utf-8", errors="replace")
-    conn.close()
-    if resp.status >= 300:
-        raise RuntimeError(f"Error HTTP {resp.status}: {body}")
-    print(f"Respuesta PS4: {body}")
+    print(f"Respuesta PS4: {json.dumps(last_data)}")
+    return last_data
 
 
-def pull_from_ps4(host: str, port: int, remote_path: str, local_out: Path, is_dir: bool) -> None:
+def pull_from_ps4(
+    host: str,
+    port: int,
+    remote_path: str,
+    local_out: Path,
+    is_dir: bool,
+    resume: bool = True,
+) -> None:
     conn = http.client.HTTPConnection(host, port, timeout=60)
     route = "/api/download-tar" if is_dir else "/api/download"
     q = urllib.parse.urlencode({"path": remote_path})
-    conn.request("GET", f"{route}?{q}")
-    resp = conn.getresponse()
-    if resp.status >= 300:
-        err = resp.read().decode("utf-8", errors="replace")
-        conn.close()
-        raise RuntimeError(f"Error HTTP {resp.status}: {err}")
-
-    total = int(resp.getheader("Content-Length", "0"))
-    t0 = time.monotonic()
-    got = 0
 
     if is_dir:
+        conn.request("GET", f"{route}?{q}")
+        resp = conn.getresponse()
+        if resp.status >= 300:
+            err = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            raise RuntimeError(f"Error HTTP {resp.status}: {err}")
+        total = int(resp.getheader("Content-Length", "0"))
+        t0 = time.monotonic()
+        got = 0
         local_out.mkdir(parents=True, exist_ok=True)
         buf = io.BytesIO()
         while True:
@@ -542,19 +843,143 @@ def pull_from_ps4(host: str, port: int, remote_path: str, local_out: Path, is_di
                         with src, target.open("wb") as out:
                             shutil.copyfileobj(src, out, length=CHUNK_SIZE)
         print(f"Carpeta extraída en {local_out}")
-    else:
-        out_file = local_out / Path(remote_path).name if local_out.is_dir() else local_out
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-        with out_file.open("wb") as out:
-            while True:
-                chunk = resp.read(CHUNK_SIZE)
-                if not chunk:
-                    break
-                out.write(chunk)
-                got += len(chunk)
-                _print_progress(out_file.name, got, total, t0)
-        print(f"\nGuardado en {out_file}")
+        conn.close()
+        return
+
+    out_file = local_out / Path(remote_path).name if local_out.is_dir() else local_out
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    existing = out_file.stat().st_size if (resume and out_file.is_file()) else 0
+
+    headers = {}
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+
+    conn.request("GET", f"{route}?{q}", headers=headers)
+    resp = conn.getresponse()
+    if resp.status == 416 and existing > 0:
+        conn.close()
+        print(f"Archivo ya completo localmente: {out_file}")
+        return
+    if resp.status >= 300:
+        err = resp.read().decode("utf-8", errors="replace")
+        conn.close()
+        raise RuntimeError(f"Error HTTP {resp.status}: {err}")
+
+    is_partial = (resp.status == 206)
+    part_len = int(resp.getheader("Content-Length", "0"))
+    total_display = existing + part_len if is_partial else part_len
+    mode = "ab" if is_partial else "wb"
+    got = existing if is_partial else 0
+    if is_partial:
+        print(f"Reanudando descarga desde {fmt_bytes(existing)} / {fmt_bytes(total_display)}")
+
+    t0 = time.monotonic()
+    with out_file.open(mode) as out:
+        while True:
+            chunk = resp.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            out.write(chunk)
+            got += len(chunk)
+            _print_progress(out_file.name, got, total_display, t0)
+    print(f"\nGuardado en {out_file}")
     conn.close()
+
+
+def direct_install_pkg(host: str, ps4_port: int, pkg_path: Path, serve_port: int = DEFAULT_SERVE_PORT) -> None:
+    """Serve a local .pkg via Range-capable HTTP and trigger direct PS4 BGFT install without copying."""
+    pkg_path = pkg_path.resolve()
+    if not pkg_path.is_file():
+        raise FileNotFoundError(f"No existe: {pkg_path}")
+
+    content_id, pkg_size = read_pkg_header(pkg_path)
+    pc_ip = _local_ip(host)
+    served_url = f"http://{pc_ip}:{serve_port}/{urllib.parse.quote(pkg_path.name)}"
+
+    stats = {"sent": 0, "done": threading.Event(), "t0": time.monotonic()}
+
+    class PkgRangeHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args) -> None:
+            pass
+
+        def _send_head_or_get(self, send_body: bool) -> None:
+            try:
+                rng = parse_range_header(self.headers.get("Range"), pkg_size)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            if rng is not None:
+                start, end = rng
+                length = end - start + 1
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{pkg_size}")
+            else:
+                start, end = 0, pkg_size - 1
+                length = pkg_size
+                self.send_response(200)
+
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            if not send_body:
+                return
+
+            with pkg_path.open("rb") as fh:
+                fh.seek(start)
+                left = length
+                while left > 0:
+                    buf = fh.read(min(CHUNK_SIZE, left))
+                    if not buf:
+                        break
+                    self.wfile.write(buf)
+                    left -= len(buf)
+                    stats["sent"] += len(buf)
+                    _print_progress(f"Direct Install ({pkg_path.name})", min(stats["sent"], pkg_size), pkg_size, stats["t0"])
+            if end >= pkg_size - 1:
+                stats["done"].set()
+
+        def do_HEAD(self) -> None:
+            self._send_head_or_get(False)
+
+        def do_GET(self) -> None:
+            self._send_head_or_get(True)
+
+    httpd = ThreadingHTTPServer(("0.0.0.0", serve_port), PkgRangeHandler)
+    actual_port = httpd.server_address[1]
+    served_url = f"http://{pc_ip}:{actual_port}/{urllib.parse.quote(pkg_path.name)}"
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+
+    print(f"PKG: {pkg_path.name} ({fmt_bytes(pkg_size)}) | Content-ID: {content_id}")
+    print(f"Sirviendo en {served_url} -> enviando orden de instalacion a PS4 ({host}:{ps4_port})...")
+
+    try:
+        q = urllib.parse.urlencode({
+            "target": served_url,
+            "content_id": content_id,
+            "title": pkg_path.stem,
+            "size": str(pkg_size),
+        })
+        code, data = _http_json(host, ps4_port, "POST", f"/api/install-pkg?{q}")
+        if code >= 300:
+            raise RuntimeError(f"PS4 rechazo instalacion (HTTP {code}): {data}")
+        print(f"Instalacion iniciada en PS4 (task_id={data.get('task_id')}). Manteniendo servidor activo (Ctrl+C para salir)...")
+        while not stats["done"].is_set():
+            time.sleep(0.5)
+        print("\nTransferencia directa completada por la PS4.")
+    except KeyboardInterrupt:
+        print("\nServidor detenido por usuario.")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def _ftp_ensure_dirs(ftp: ftplib.FTP, remote_dirs: List[str]) -> None:
@@ -667,20 +1092,30 @@ def main() -> None:
     p_mock.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT)
     p_mock.add_argument("--root", type=Path, default=Path("./mock_ps4_fs"))
 
-    p_send = sub.add_parser("send", help="Envía archivo o carpeta (Turbo .tar) al .pkg PS4 TurboDrop")
+    p_send = sub.add_parser("send", help="Envia archivo (reanudable) o carpeta (Turbo .tar) al .pkg PS4 TurboDrop")
     p_send.add_argument("host", help="IP de la PS4 (ej. 192.168.1.50)")
     p_send.add_argument("source", type=Path, help="Archivo o carpeta local")
     p_send.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT)
     p_send.add_argument("--dest", default="/data", help="Ruta destino en PS4 (ej. /data o /mnt/usb0)")
+    p_send.add_argument("--no-resume", action="store_true", help="Reinicia subida desde cero si habia un .part")
+    p_send.add_argument("--verify", action="store_true", help="Verifica SHA-256 al terminar de subir")
+    p_send.add_argument("--autoinstall", action="store_true", help="Si es .pkg, lo instala automaticamente al terminar")
 
-    p_pull = sub.add_parser("pull", help="Descarga archivo o carpeta desde PS4 TurboDrop")
+    p_inst = sub.add_parser("install", help="Instala un .pkg directo en PS4 por HTTP sin copiarlo a /data primero")
+    p_inst.add_argument("host", help="IP de la PS4")
+    p_inst.add_argument("pkg_file", type=Path, help="Ruta local al archivo .pkg")
+    p_inst.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT)
+    p_inst.add_argument("--serve-port", type=int, default=DEFAULT_SERVE_PORT)
+
+    p_pull = sub.add_parser("pull", help="Descarga archivo (reanudable) o carpeta desde PS4 TurboDrop")
     p_pull.add_argument("host", help="IP de la PS4")
     p_pull.add_argument("remote_path", help="Ruta en la PS4 (ej. /data/save.zip)")
     p_pull.add_argument("output", type=Path, help="Archivo o carpeta destino local")
     p_pull.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT)
     p_pull.add_argument("--dir", action="store_true", help="Descargar carpeta completa como .tar")
+    p_pull.add_argument("--no-resume", action="store_true", help="Sobrescribe archivo local desde cero")
 
-    p_ftp = sub.add_parser("ftp-turbo", help="Subida paralela rápida al FTP nativo de GoldHEN (puerto 2121)")
+    p_ftp = sub.add_parser("ftp-turbo", help="Subida paralela rapida al FTP nativo de GoldHEN (puerto 2121)")
     p_ftp.add_argument("host", help="IP de la PS4")
     p_ftp.add_argument("source", type=Path, help="Archivo o carpeta local")
     p_ftp.add_argument("--port", type=int, default=DEFAULT_FTP_PORT)
@@ -691,9 +1126,19 @@ def main() -> None:
     if args.cmd == "mock":
         run_mock_server(args.port, args.root)
     elif args.cmd == "send":
-        send_to_ps4(args.host, args.port, args.source, args.dest)
+        send_to_ps4(
+            args.host,
+            args.port,
+            args.source,
+            args.dest,
+            resume=not args.no_resume,
+            verify=args.verify,
+            autoinstall=args.autoinstall,
+        )
+    elif args.cmd == "install":
+        direct_install_pkg(args.host, args.port, args.pkg_file, args.serve_port)
     elif args.cmd == "pull":
-        pull_from_ps4(args.host, args.port, args.remote_path, args.output, args.dir)
+        pull_from_ps4(args.host, args.port, args.remote_path, args.output, args.dir, resume=not args.no_resume)
     elif args.cmd == "ftp-turbo":
         ftp_turbo_upload(args.host, args.port, args.source, args.dest, args.workers)
 

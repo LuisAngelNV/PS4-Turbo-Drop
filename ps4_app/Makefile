@@ -10,6 +10,8 @@ SRCS := \
 	src/server.c \
 	src/tar_stream.c \
 	src/fs_utils.c \
+	src/sha256.c \
+	src/pkg_install.c \
 	src/ps4_sandbox.c \
 	src/qrcode.c \
 	src/display.c
@@ -104,6 +106,9 @@ $(PARAM_SFO):
 	$(PKGTOOL_BIN) sfo_setentry $@ ATTRIBUTE --type Integer --maxsize 4 --value 0
 	$(PKGTOOL_BIN) sfo_setentry $@ CATEGORY --type Utf8 --maxsize 4 --value "gd"
 	$(PKGTOOL_BIN) sfo_setentry $@ CONTENT_ID --type Utf8 --maxsize 48 --value "$(CONTENT_ID)"
+	$(PKGTOOL_BIN) sfo_setentry $@ DOWNLOAD_DATA_SIZE --type Integer --maxsize 4 --value 0
+	$(PKGTOOL_BIN) sfo_setentry $@ FORMAT --type Utf8 --maxsize 4 --value "obs"
+	$(PKGTOOL_BIN) sfo_setentry $@ SYSTEM_VER --type Integer --maxsize 4 --value 0
 	$(PKGTOOL_BIN) sfo_setentry $@ TITLE --type Utf8 --maxsize 128 --value "$(TITLE)"
 	$(PKGTOOL_BIN) sfo_setentry $@ TITLE_ID --type Utf8 --maxsize 12 --value "$(TITLE_ID)"
 	$(PKGTOOL_BIN) sfo_setentry $@ VERSION --type Utf8 --maxsize 8 --value "$(VERSION)"
@@ -112,11 +117,15 @@ $(PKG_OUT): $(EBOOT_BIN) $(PARAM_SFO)
 	@mkdir -p $(STAGE_DIR)/sce_sys/about $(STAGE_DIR)/sce_module
 	@cp -f pkg/icon0.png $(STAGE_DIR)/sce_sys/icon0.png
 	@cp -f pkg/pic0.png $(STAGE_DIR)/sce_sys/pic0.png
-	@if [ -f $(OO_PS4_TOOLCHAIN)/bin/data/right.sprx ]; then cp -f $(OO_PS4_TOOLCHAIN)/bin/data/right.sprx $(STAGE_DIR)/sce_sys/about/right.sprx; fi
-	@if [ -f $(OO_PS4_TOOLCHAIN)/lib/libc.prx ]; then cp -f $(OO_PS4_TOOLCHAIN)/lib/libc.prx $(STAGE_DIR)/sce_module/libc.prx; fi
-	@if [ -f $(OO_PS4_TOOLCHAIN)/lib/libSceFios2.prx ]; then cp -f $(OO_PS4_TOOLCHAIN)/lib/libSceFios2.prx $(STAGE_DIR)/sce_module/libSceFios2.prx; fi
+	@RIGHT_SPRX=$$(find $(OO_PS4_TOOLCHAIN) -name "right.sprx" -type f | head -n 1); \
+	if [ -n "$$RIGHT_SPRX" ]; then cp -f "$$RIGHT_SPRX" $(STAGE_DIR)/sce_sys/about/right.sprx; echo "Copied $$RIGHT_SPRX"; fi
+	@LIBC_PRX=$$(find $(OO_PS4_TOOLCHAIN) -name "libc.prx" -type f | head -n 1); \
+	if [ -n "$$LIBC_PRX" ]; then cp -f "$$LIBC_PRX" $(STAGE_DIR)/sce_module/libc.prx; echo "Copied $$LIBC_PRX"; fi
+	@FIOS_PRX=$$(find $(OO_PS4_TOOLCHAIN) -name "libSceFios2.prx" -type f | head -n 1); \
+	if [ -n "$$FIOS_PRX" ]; then cp -f "$$FIOS_PRX" $(STAGE_DIR)/sce_module/libSceFios2.prx; echo "Copied $$FIOS_PRX"; fi
 	@rm -f $(GP4_FILE)
-	@cd $(STAGE_DIR) && FILES=$$(find . -type f | sed 's|^\./||' | tr '\n' ' ') && \
+	@cd $(STAGE_DIR) && FILES=$$(find . -type f | sed 's|^\./||' | sort | paste -sd ' ' -) && \
+		echo "GP4 files: $$FILES" && \
 		$(GP4TOOL) -out $(notdir $(GP4_FILE)) --content-id=$(CONTENT_ID) --files "$$FILES"
 	$(PKGTOOL_BIN) pkg_build $(GP4_FILE) $(PS4_BUILD)
 	@PKG_GEN=$$(ls -1 $(PS4_BUILD)/*.pkg | head -n 1); \
