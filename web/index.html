@@ -231,7 +231,7 @@
       <div class="dropzone" id="dropzone">
         <div class="drop-title">Arrastra archivos pesados (hasta 100+ GB) o carpetas completas</div>
         <div class="sub">
-          Archivos grandes se envían en bloques de <strong>32 MB reanudables</strong> (si se corta la red, continúa desde donde quedó).<br />
+          Archivos grandes se envían en bloques de <strong>8 MB reanudables</strong> (si se corta la red, continúa desde donde quedó).<br />
           Carpetas y lotes pequeños se empaquetan al vuelo en <code>.tar</code> sin compresión.
         </div>
         <div class="drop-actions">
@@ -297,8 +297,8 @@
   </div>
 
   <script>
-    const CHUNK_SIZE = 32 * 1024 * 1024; // 32 MB resumable slices
-    const MAX_RETRIES = 5;
+    const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB resumable slices
+    const MAX_RETRIES = 6;
 
     const state = {
       currentPath: '/data',
@@ -683,20 +683,27 @@
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', url, true);
+        xhr.timeout = 120000;
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
         };
         xhr.onload = () => {
+          let data = {};
           try {
-            const data = JSON.parse(xhr.responseText || '{}');
-            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-            else reject(new Error(data.error || `HTTP ${xhr.status}`));
-          } catch {
-            if (xhr.status >= 200 && xhr.status < 300) resolve({});
-            else reject(new Error(`HTTP ${xhr.status}`));
+            data = JSON.parse(xhr.responseText || '{}');
+          } catch {}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(data);
+            return;
           }
+          const msg = data.error || `HTTP ${xhr.status}`;
+          const err = new Error(msg);
+          const isTransientMsg = typeof msg === 'string' && msg.startsWith('Conexion interrumpida');
+          err.fatal = !isTransientMsg && xhr.status !== 408 && xhr.status !== 429 && xhr.status !== 503;
+          reject(err);
         };
-        xhr.onerror = () => reject(new Error('Error de red durante la transferencia'));
+        xhr.ontimeout = () => reject(new Error('Tiempo de espera agotado en transferencia'));
+        xhr.onerror = () => reject(new Error('Error de red durante la transferencia (conexión cortada o rechazada por PS4)'));
         xhr.send(body);
       });
     }
@@ -745,6 +752,7 @@
         });
 
         let attempt = 0;
+        let syncedFromStatus = false;
         while (true) {
           try {
             lastRes = await uploadXhr(`/api/upload?${q.toString()}`, slice, (loaded) => {
@@ -758,14 +766,34 @@
             });
             break;
           } catch (err) {
+            if (err && err.fatal) throw err;
             attempt++;
             if (attempt > MAX_RETRIES) throw err;
             const waitMs = Math.min(8000, 1000 * attempt);
-            log(`Corte en ${fname} @ ${fmtBytes(offset)}. Reintento ${attempt}/${MAX_RETRIES} en ${waitMs / 1000}s...`);
+            log(`Corte en ${fname} @ ${fmtBytes(offset)} (${err.message}). Reintento ${attempt}/${MAX_RETRIES} en ${waitMs / 1000}s...`);
             await new Promise((r) => setTimeout(r, waitMs));
+            try {
+              const stR = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
+              if (stR.ok) {
+                const st = await stR.json();
+                if (st.exists_final && st.final_size === total) {
+                  offset = total;
+                  syncedFromStatus = true;
+                  break;
+                }
+                if (st.total_size === total && st.part_size > offset && st.part_size <= total) {
+                  offset = st.part_size;
+                  log(`Sincronizado avance previo en PS4: ${fmtBytes(offset)} / ${fmtBytes(total)}`);
+                  syncedFromStatus = true;
+                  break;
+                }
+              }
+            } catch {}
           }
         }
-        offset = end;
+        if (!syncedFromStatus) {
+          offset = end;
+        }
       }
 
       const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
@@ -784,6 +812,16 @@
 
     async function handleUploadItems(items, forceTar) {
       if (!items.length || state.busy) return;
+      const totalUploadBytes = items.reduce((acc, it) => acc + (it.file ? it.file.size : 0), 0);
+      const activeStorage = state.storages.find((st) =>
+        state.currentPath === st.path || state.currentPath.startsWith(st.path + '/')
+      );
+      if (activeStorage && activeStorage.total_bytes > 0 && totalUploadBytes > activeStorage.free_bytes) {
+        const proceed = confirm(
+          `Atención: "${activeStorage.label}" solo reporta ${fmtBytes(activeStorage.free_bytes)} libre y vas a subir ${fmtBytes(totalUploadBytes)}.\n\nSi el espacio se llena fallará la transferencia. ¿Continuar de todos modos?`
+        );
+        if (!proceed) return;
+      }
       state.busy = true;
       try {
         const hasNested = items.some((i) => i.relPath.includes('/'));

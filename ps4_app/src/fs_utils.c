@@ -3,13 +3,16 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#if defined(__has_include)
+#ifdef __ORBIS__
+#include <sys/statfs.h>
+#elif defined(__has_include)
 #if __has_include(<sys/statvfs.h>)
 #include <sys/statvfs.h>
 #define HAVE_STATVFS 1
@@ -165,8 +168,23 @@ int fs_dir_exists(const char *path) {
 void fs_storage_stats(const char *path, uint64_t *free_bytes, uint64_t *total_bytes) {
     if (free_bytes) *free_bytes = 0;
     if (total_bytes) *total_bytes = 0;
-#ifdef HAVE_STATVFS
+#ifdef __ORBIS__
+    /* OpenOrbis musl statvfs() leaves struct statvfs uninitialized on PS4 (#ifndef PS4).
+     * Use open() + fstatfs() directly so we read the real Orbis kernel statfs values. */
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0) {
+        struct statfs st;
+        memset(&st, 0, sizeof(st));
+        if (fstatfs(fd, &st) == 0 && st.f_bsize > 0) {
+            uint64_t avail = st.f_bavail > 0 ? (uint64_t)st.f_bavail : 0ULL;
+            if (free_bytes) *free_bytes = avail * (uint64_t)st.f_bsize;
+            if (total_bytes) *total_bytes = (uint64_t)st.f_blocks * (uint64_t)st.f_bsize;
+        }
+        close(fd);
+    }
+#elif defined(HAVE_STATVFS)
     struct statvfs st;
+    memset(&st, 0, sizeof(st));
     if (statvfs(path, &st) == 0) {
         if (free_bytes) *free_bytes = (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
         if (total_bytes) *total_bytes = (uint64_t)st.f_blocks * (uint64_t)st.f_frsize;

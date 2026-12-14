@@ -46,7 +46,7 @@ static void record_transfer(TurboServer *srv, uint64_t rx_add, uint64_t tx_add, 
     pthread_mutex_unlock(&srv->stats_lock);
 }
 
-static void tune_socket_buffers(int fd) {
+static void tune_socket_buffers(int fd, int apply_timeouts) {
     int nodelay = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
 #ifdef SO_NOSIGPIPE
@@ -61,6 +61,24 @@ static void tune_socket_buffers(int fd) {
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
         int sz = sizes[i];
         if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz)) == 0) break;
+    }
+    if (apply_timeouts) {
+        struct timeval tv;
+        tv.tv_sec = 45;
+        tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+}
+
+static void drain_socket_quiet(int fd, unsigned char *scratch, size_t scratch_sz, uint64_t remaining) {
+    uint64_t cap = 16ULL * 1024ULL * 1024ULL;
+    uint64_t to_drain = remaining < cap ? remaining : cap;
+    while (to_drain > 0) {
+        size_t want = to_drain > scratch_sz ? scratch_sz : (size_t)to_drain;
+        ssize_t n = recv(fd, scratch, want, 0);
+        if (n <= 0) break;
+        to_drain -= (uint64_t)n;
     }
 }
 
@@ -235,7 +253,7 @@ static void handle_status(TurboServer *srv, int fd) {
     char buf[2048];
     int pos = snprintf(
         buf, sizeof(buf),
-        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.1.0\",\"ip\":\"%s\",\"port\":%d,"
+        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.1.1\",\"ip\":\"%s\",\"port\":%d,"
         "\"sandbox_escaped\":%s,\"default_root\":\"/data\",\"storages\":[",
         srv->ip_str, srv->port, srv->sandbox_escaped ? "true" : "false"
     );
@@ -247,6 +265,7 @@ static void handle_status(TurboServer *srv, int fd) {
         if (i > 0 && !fs_dir_exists(real_path)) continue;
         uint64_t free_b = 0, total_b = 0;
         fs_storage_stats(real_path, &free_b, &total_b);
+        if (i > 0 && total_b == 0) continue;
         pos += snprintf(
             buf + pos, sizeof(buf) - (size_t)pos,
             "%s{\"path\":\"%s\",\"label\":\"%s\",\"free_bytes\":%llu,\"total_bytes\":%llu}",
@@ -486,6 +505,8 @@ static void handle_upload(
     double t0 = now_sec();
     uint64_t written = 0;
     int io_err = 0;
+    int disk_err = 0;
+    int saved_errno = 0;
 
     if (init_len > 0) {
         size_t take = init_len > content_len ? (size_t)content_len : init_len;
@@ -493,13 +514,15 @@ static void handle_upload(
         while (off < take) {
             ssize_t wr = write(out_fd, init_buf + off, take - off);
             if (wr <= 0) {
-                if (errno == EINTR) continue;
+                if (wr < 0 && errno == EINTR) continue;
+                saved_errno = (wr < 0) ? errno : EIO;
                 io_err = 1;
+                disk_err = 1;
                 break;
             }
             off += (size_t)wr;
         }
-        written += take;
+        written += off;
     }
 
     while (!io_err && written < content_len) {
@@ -509,10 +532,12 @@ static void handle_upload(
         ssize_t n = recv(fd, io_buf, want, 0);
         if (n < 0) {
             if (errno == EINTR) continue;
+            saved_errno = errno;
             io_err = 1;
             break;
         }
         if (n == 0) {
+            saved_errno = ECONNRESET;
             io_err = 1;
             break;
         }
@@ -520,22 +545,45 @@ static void handle_upload(
         while (off < (size_t)n) {
             ssize_t wr = write(out_fd, io_buf + off, (size_t)n - off);
             if (wr <= 0) {
-                if (errno == EINTR) continue;
+                if (wr < 0 && errno == EINTR) continue;
+                saved_errno = (wr < 0) ? errno : EIO;
                 io_err = 1;
+                disk_err = 1;
                 break;
             }
             off += (size_t)wr;
         }
-        written += (uint64_t)n;
+        written += (uint64_t)off;
+    }
+
+    if (close(out_fd) != 0 && !io_err) {
+        saved_errno = errno;
+        io_err = 1;
+        disk_err = 1;
+    }
+
+    if (io_err) {
+        if (disk_err && written < content_len) {
+            drain_socket_quiet(fd, io_buf, UPLOAD_IO_BUF_SIZE, content_len - written);
+        }
+        free(io_buf);
+        if (disk_err && saved_errno == ENOSPC) {
+            send_json_error(fd, 507, "Insufficient Storage", "Sin espacio libre en PS4 (ENOSPC)");
+        } else if (disk_err) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Error escribiendo en PS4: %s", strerror(saved_errno));
+            send_json_error(fd, 500, "Internal Server Error", msg);
+        } else {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Conexion interrumpida durante la subida (%s)", strerror(saved_errno));
+            send_json_error(fd, 400, "Bad Request", msg);
+        }
+        shutdown(fd, SHUT_WR);
+        usleep(30000);
+        return;
     }
 
     free(io_buf);
-    close(out_fd);
-
-    if (io_err) {
-        send_json_error(fd, 500, "Internal Server Error", "Error escribiendo archivo");
-        return;
-    }
 
     int completed = !chunked_mode || (offset + written >= total);
     char computed_sha[65] = {0};
@@ -626,6 +674,8 @@ static void handle_upload_tar(
     uint64_t bytes = 0;
     if (tar_extract_from_fd(fd, real_dir, content_len, init_buf, init_len, &files, &bytes, NULL, NULL) != 0) {
         send_json_error(fd, 500, "Internal Server Error", "Error extrayendo stream .tar");
+        shutdown(fd, SHUT_WR);
+        usleep(30000);
         return;
     }
 
@@ -928,7 +978,7 @@ static void *client_worker(void *arg) {
     int fd = task->client_fd;
     free(task);
 
-    tune_socket_buffers(fd);
+    tune_socket_buffers(fd, 1);
 
     unsigned char *buf = (unsigned char *)malloc(HTTP_HDR_BUF_SIZE + 1);
     if (!buf) {
@@ -1059,6 +1109,7 @@ int turbo_server_start_blocking(TurboServer *srv) {
 
     int opt = 1;
     setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    tune_socket_buffers(lfd, 0);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -1112,6 +1163,7 @@ int turbo_server_start_blocking(TurboServer *srv) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, 512 * 1024);
         if (pthread_create(&th, &attr, client_worker, task) != 0) {
             free(task);
             close(cfd);
