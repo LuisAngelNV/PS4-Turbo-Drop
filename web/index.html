@@ -192,6 +192,65 @@
     }
     .pkg-tag { background: rgba(30, 201, 129, 0.16); color: var(--ok); border: 1px solid rgba(30, 201, 129, 0.35); }
     .part-tag { background: rgba(245, 166, 35, 0.16); color: var(--warn); border: 1px solid rgba(245, 166, 35, 0.35); }
+    .role-tag {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 5px;
+      flex-shrink: 0;
+      letter-spacing: 0.03em;
+    }
+    .role-base { background: rgba(0, 112, 243, 0.18); color: #79b8ff; border: 1px solid rgba(0, 112, 243, 0.45); }
+    .role-update { background: rgba(0, 194, 255, 0.16); color: var(--accent-2); border: 1px solid rgba(0, 194, 255, 0.4); }
+    .role-fix { background: rgba(245, 166, 35, 0.16); color: var(--warn); border: 1px solid rgba(245, 166, 35, 0.4); }
+    .role-dlc { background: rgba(30, 201, 129, 0.16); color: var(--ok); border: 1px solid rgba(30, 201, 129, 0.4); }
+    .queue-box {
+      margin-top: 14px;
+      display: none;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .queue-box.visible { display: block; }
+    .queue-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .queue-list {
+      display: grid;
+      gap: 6px;
+      max-height: 250px;
+      overflow-y: auto;
+    }
+    .queue-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(11, 16, 32, 0.72);
+      border: 1px solid rgba(42, 57, 100, 0.6);
+      font-size: 0.84rem;
+    }
+    .queue-row.is-active { border-color: var(--accent-2); background: rgba(0, 194, 255, 0.08); }
+    .queue-row.is-done { border-color: rgba(30, 201, 129, 0.4); }
+    .queue-row.is-error { border-color: rgba(255, 77, 106, 0.45); }
+    .queue-main { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .queue-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .queue-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .q-status { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .q-status.ok { color: var(--ok); }
+    .q-status.warn { color: var(--warn); }
+    .q-status.err { color: var(--danger); }
+    .q-status.run { color: var(--accent-2); }
+    .btn.xs { padding: 3px 7px; font-size: 0.74rem; border-radius: 6px; }
+    .pkg-chk { width: 15px; height: 15px; accent-color: var(--accent-2); cursor: pointer; flex-shrink: 0; }
     .actions-cell { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
     .log {
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -279,13 +338,32 @@
         </div>
         <div class="bar-bg"><div class="bar-fill" id="installBar" style="background: linear-gradient(90deg, var(--ok), var(--accent-2));"></div></div>
       </div>
+
+      <div class="queue-box" id="queueBox">
+        <div class="queue-head">
+          <div>
+            <strong id="queueTitle">Cola de instalación PKG</strong>
+            <div class="sub" id="queueSubtitle" style="margin-top:2px;">Orden sugerido: Base → Update → Fix → DLC (pausa de 1.5s entre cada uno)</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <label class="sub" style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="queueContinueErrChk" />
+              Continuar si falla otro error
+            </label>
+            <button class="btn ok sm" id="queueStartBtn" type="button" style="display:none;">Iniciar Cola</button>
+            <button class="btn danger sm" id="queueStopBtn" type="button" style="display:none;">Detener Cola</button>
+            <button class="btn sm" id="queueClearBtn" type="button" style="display:none;">Limpiar</button>
+          </div>
+        </div>
+        <div class="queue-list" id="queueList"></div>
+      </div>
     </section>
 
     <section class="card">
       <div class="toolbar">
         <div class="breadcrumbs" id="breadcrumbs">/data</div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button class="btn ok sm" id="batchInstallBtn" style="display:none;">Instalar PKGs (0)</button>
+          <button class="btn ok sm" id="batchInstallBtn" style="display:none;">Cola PKGs (0)</button>
           <button class="btn sm" id="newFolderBtn">+ Carpeta</button>
           <button class="btn sm" id="downloadDirBtn">Descargar Carpeta (.tar)</button>
           <button class="btn sm" id="refreshBtn">Actualizar</button>
@@ -295,7 +373,12 @@
       <table class="file-list">
         <thead>
           <tr>
-            <th>Nombre</th>
+            <th>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <input type="checkbox" id="pkgSelectAllChk" class="pkg-chk" title="Seleccionar todos los .pkg" style="display:none;" />
+                <span>Nombre</span>
+              </div>
+            </th>
             <th class="hide-sm">Tamaño</th>
             <th style="text-align:right;">Acciones</th>
           </tr>
@@ -315,11 +398,16 @@
   <script>
     const CHUNK_SIZE = 8 * 1024 * 1024; // 8 MB resumable slices
     const MAX_RETRIES = 6;
+    const QUEUE_SETTLE_DELAY_MS = 1500;
 
     const state = {
       currentPath: '/data',
       storages: [],
       pkgEntries: [],
+      selectedPkgs: new Set(),
+      queue: [],
+      queueMode: 'idle', // 'idle' | 'staging' | 'running'
+      queueStopRequested: false,
       busy: false,
       activeXhr: null,
       cancelRequested: false,
@@ -431,6 +519,7 @@
 
     async function navigateTo(path) {
       state.currentPath = path || '/';
+      state.selectedPkgs.clear();
       renderStorages();
       renderBreadcrumbs();
       await loadList();
@@ -447,7 +536,7 @@
       $('installBar').style.width = `${Math.min(100, Math.max(0, pct))}%`;
     }
 
-    function trackInstallProgress(taskId, nameLabel, onDone = null) {
+    function trackInstallProgress(taskId, nameLabel, onDone = null, onProgress = null) {
       if (activeInstallTimer) {
         clearTimeout(activeInstallTimer);
         activeInstallTimer = null;
@@ -462,11 +551,12 @@
           if (!res.ok) throw new Error(st.error || 'Error consultando instalación');
 
           if (st.failed) {
-            setInstallProgress(true, `Error instalando ${shortName}`, st.percent || 0, st.error || 'Error BGFT');
-            log(`Error instalando ${shortName} (task=${taskId}): ${st.error || 'desconocido'}`);
+            const errTxt = st.error || 'Error BGFT';
+            setInstallProgress(true, `Error instalando ${shortName}`, st.percent || 0, errTxt);
+            log(`Error instalando ${shortName} (task=${taskId}): ${errTxt}`);
             activeInstallTimer = null;
-            if (onDone) onDone({ completed: false, failed: true, error: st.error || 'Error BGFT' });
-            else alert(`Error instalando en PS4: ${st.error || 'falló BGFT'}`);
+            if (onDone) onDone({ completed: false, failed: true, skippedAlready: isAlreadyInstalledError(errTxt), error: errTxt });
+            else alert(`Error instalando en PS4: ${errTxt}`);
             return;
           }
 
@@ -489,32 +579,199 @@
             st.percent || 0,
             `${prepTxt}${st.percent || 0}%${sizeTxt}`
           );
+          if (onProgress) onProgress(st);
           activeInstallTimer = setTimeout(poll, 1200);
         } catch (err) {
           log(`Aviso monitor instalación (task=${taskId}): ${err.message}`);
           activeInstallTimer = null;
-          if (onDone) onDone({ completed: false, failed: true, error: err.message });
+          if (onDone) onDone({ completed: false, failed: true, skippedAlready: false, error: err.message });
         }
       };
 
       activeInstallTimer = setTimeout(poll, 800);
     }
 
-    function waitForInstallCompletion(taskId, nameLabel) {
+    function waitForInstallCompletion(taskId, nameLabel, onProgress = null) {
       return new Promise((resolve) => {
-        trackInstallProgress(taskId, nameLabel, resolve);
+        trackInstallProgress(taskId, nameLabel, resolve, onProgress);
       });
     }
 
-    function pkgSortPriority(filename) {
-      const n = (filename || '').toLowerCase();
-      if (/(^|[._\-\s\[(])(dlc|addcont|unlock)([._\-\s\])]|$)/.test(n)) return 3;
-      if (/(^|[._\-\s\[(])(fix|backport)([._\-\s\])]|$)/.test(n)) return 2;
-      if (/(^|[._\-\s\[(])(update|patch)([._\-\s\])]|$)/.test(n)) return 1;
-      return 0;
+    function sleepMs(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
     }
 
-    async function installPkgTarget(target, deleteAfter = null, waitFinish = false) {
+    function isAlreadyInstalledError(msg) {
+      return /0x80990088|0x80990015|ya esta instalado/i.test(msg || '');
+    }
+
+    function pkgRoleInfo(filename) {
+      const n = (filename || '').toLowerCase();
+      if (/(^|[._\-\s\[(])(dlc|addcont|unlock|unlocker)([._\-\s\])]|$)/.test(n)) {
+        return { priority: 3, label: 'DLC', cls: 'role-dlc' };
+      }
+      if (/(^|[._\-\s\[(])(fix|backport|bp)([._\-\s\])]|$)/.test(n)) {
+        return { priority: 2, label: 'FIX', cls: 'role-fix' };
+      }
+      if (/(^|[._\-\s\[(])(update|patch|upd)([._\-\s\])]|$)/.test(n)) {
+        return { priority: 1, label: 'UPDATE', cls: 'role-update' };
+      }
+      return { priority: 0, label: 'BASE', cls: 'role-base' };
+    }
+
+    function pkgSortPriority(filename) {
+      return pkgRoleInfo(filename).priority;
+    }
+
+    function sortPkgEntries(items, getName) {
+      return items.slice().sort((a, b) => {
+        const na = getName(a) || '';
+        const nb = getName(b) || '';
+        const pa = pkgSortPriority(na);
+        const pb = pkgSortPriority(nb);
+        if (pa !== pb) return pa - pb;
+        return na.localeCompare(nb, undefined, { numeric: true, sensitivity: 'base' });
+      });
+    }
+
+    function updateBatchButton() {
+      const batchBtn = $('batchInstallBtn');
+      const selCount = state.selectedPkgs.size;
+      const totalPkgs = state.pkgEntries.length;
+      if (selCount > 0) {
+        batchBtn.style.display = 'inline-block';
+        batchBtn.textContent = `Preparar Cola (${selCount})`;
+      } else if (totalPkgs >= 2) {
+        batchBtn.style.display = 'inline-block';
+        batchBtn.textContent = `Cola PKGs (${totalPkgs})`;
+      } else {
+        batchBtn.style.display = 'none';
+      }
+      const selAllChk = $('pkgSelectAllChk');
+      if (selAllChk) {
+        selAllChk.style.display = totalPkgs > 0 ? 'inline-block' : 'none';
+        selAllChk.checked = totalPkgs > 0 && selCount === totalPkgs;
+        selAllChk.indeterminate = selCount > 0 && selCount < totalPkgs;
+      }
+    }
+
+    function renderQueueBox() {
+      const box = $('queueBox');
+      const list = $('queueList');
+      if (!state.queue.length) {
+        box.classList.remove('visible');
+        list.innerHTML = '';
+        return;
+      }
+      box.classList.add('visible');
+      const isStaging = state.queueMode === 'staging';
+      const isRunning = state.queueMode === 'running';
+      const doneCount = state.queue.filter((q) => q.status === 'done' || q.status === 'skipped').length;
+      $('queueTitle').textContent = `Cola de instalación PKG (${doneCount}/${state.queue.length})`;
+      $('queueSubtitle').textContent = isStaging
+        ? 'Revisa o ajusta el orden (↑/↓) antes de iniciar: Base → Update → Fix → DLC'
+        : (isRunning
+          ? 'Procesando secuencialmente con pausa de 1.5s entre instalaciones...'
+          : 'Cola finalizada');
+
+      const startBtn = $('queueStartBtn');
+      const stopBtn = $('queueStopBtn');
+      const clearBtn = $('queueClearBtn');
+      startBtn.style.display = isStaging ? 'inline-block' : 'none';
+      startBtn.disabled = state.busy || !state.queue.length;
+      stopBtn.style.display = isRunning ? 'inline-block' : 'none';
+      stopBtn.disabled = state.queueStopRequested;
+      stopBtn.textContent = state.queueStopRequested ? 'Deteniendo...' : 'Detener Cola';
+      clearBtn.style.display = !isRunning ? 'inline-block' : 'none';
+
+      list.innerHTML = '';
+      state.queue.forEach((item, idx) => {
+        const row = document.createElement('div');
+        let rowCls = 'queue-row';
+        if (item.status === 'uploading' || item.status === 'installing' || item.status === 'settling') rowCls += ' is-active';
+        else if (item.status === 'done' || item.status === 'skipped') rowCls += ' is-done';
+        else if (item.status === 'error') rowCls += ' is-error';
+        row.className = rowCls;
+
+        const main = document.createElement('div');
+        main.className = 'queue-main';
+        const num = document.createElement('span');
+        num.className = 'sub';
+        num.textContent = `${idx + 1}.`;
+        const roleTag = document.createElement('span');
+        roleTag.className = `role-tag ${item.role.cls}`;
+        roleTag.textContent = item.role.label;
+        const nameEl = document.createElement('span');
+        nameEl.className = 'queue-name';
+        nameEl.title = item.name;
+        nameEl.textContent = item.name;
+        main.appendChild(num);
+        main.appendChild(roleTag);
+        main.appendChild(nameEl);
+        if (item.size > 0) {
+          const sz = document.createElement('span');
+          sz.className = 'sub hide-sm';
+          sz.style.flexShrink = '0';
+          sz.textContent = `(${fmtBytes(item.size)})`;
+          main.appendChild(sz);
+        }
+
+        const right = document.createElement('div');
+        right.className = 'queue-right';
+        const stEl = document.createElement('span');
+        let stCls = 'q-status';
+        if (item.status === 'done') stCls += ' ok';
+        else if (item.status === 'skipped' || item.status === 'stopped') stCls += ' warn';
+        else if (item.status === 'error') stCls += ' err';
+        else if (item.status === 'uploading' || item.status === 'installing' || item.status === 'settling') stCls += ' run';
+        stEl.className = stCls;
+        stEl.textContent = item.detail || 'Pendiente';
+        right.appendChild(stEl);
+
+        if (isStaging) {
+          const upBtn = document.createElement('button');
+          upBtn.className = 'btn xs';
+          upBtn.type = 'button';
+          upBtn.textContent = '↑';
+          upBtn.disabled = idx === 0;
+          upBtn.onclick = () => {
+            const tmp = state.queue[idx - 1];
+            state.queue[idx - 1] = state.queue[idx];
+            state.queue[idx] = tmp;
+            renderQueueBox();
+          };
+          const dnBtn = document.createElement('button');
+          dnBtn.className = 'btn xs';
+          dnBtn.type = 'button';
+          dnBtn.textContent = '↓';
+          dnBtn.disabled = idx === state.queue.length - 1;
+          dnBtn.onclick = () => {
+            const tmp = state.queue[idx + 1];
+            state.queue[idx + 1] = state.queue[idx];
+            state.queue[idx] = tmp;
+            renderQueueBox();
+          };
+          const rmBtn = document.createElement('button');
+          rmBtn.className = 'btn danger xs';
+          rmBtn.type = 'button';
+          rmBtn.textContent = '✕';
+          rmBtn.onclick = () => {
+            state.queue.splice(idx, 1);
+            if (!state.queue.length) state.queueMode = 'idle';
+            renderQueueBox();
+          };
+          right.appendChild(upBtn);
+          right.appendChild(dnBtn);
+          right.appendChild(rmBtn);
+        }
+
+        row.appendChild(main);
+        row.appendChild(right);
+        list.appendChild(row);
+      });
+    }
+
+    async function installPkgTarget(target, deleteAfter = null, waitFinish = false, onProgress = null) {
       try {
         const delFlag = deleteAfter === null ? $('deleteAfterChk').checked : Boolean(deleteAfter);
         log(`Iniciando instalación PKG: ${target}${delFlag ? ' (se borrará al 100%)' : ''}`);
@@ -527,14 +784,19 @@
         if (!res.ok) throw new Error(data.error || 'Error instalando PKG');
         log(`Instalación iniciada en PS4 (task_id=${data.task_id}). Siguiendo progreso en vivo...`);
         if (waitFinish) {
-          return await waitForInstallCompletion(data.task_id, target);
+          return await waitForInstallCompletion(data.task_id, target, onProgress);
         }
-        trackInstallProgress(data.task_id, target);
+        trackInstallProgress(data.task_id, target, null, onProgress);
         return { completed: false, started: true };
       } catch (err) {
         log('Error instalando PKG: ' + err.message);
         if (!waitFinish) alert('Error instalando PKG: ' + err.message);
-        return { completed: false, failed: true, error: err.message };
+        return {
+          completed: false,
+          failed: true,
+          skippedAlready: isAlreadyInstalledError(err.message),
+          error: err.message,
+        };
       }
     }
 
@@ -566,14 +828,12 @@
         });
         state.pkgEntries = entries
           .filter((e) => !e.is_dir && e.name.toLowerCase().endsWith('.pkg'))
-          .map((e) => ({ name: e.name, full: joinPath(state.currentPath, e.name) }));
-        const batchBtn = $('batchInstallBtn');
-        if (state.pkgEntries.length >= 2) {
-          batchBtn.style.display = 'inline-block';
-          batchBtn.textContent = `Instalar PKGs (${state.pkgEntries.length})`;
-        } else {
-          batchBtn.style.display = 'none';
+          .map((e) => ({ name: e.name, full: joinPath(state.currentPath, e.name), size: e.size || 0 }));
+        const validPkgSet = new Set(state.pkgEntries.map((p) => p.full));
+        for (const p of Array.from(state.selectedPkgs)) {
+          if (!validPkgSet.has(p)) state.selectedPkgs.delete(p);
         }
+        updateBatchButton();
 
         tbody.innerHTML = '';
         if (state.currentPath !== '/') {
@@ -601,6 +861,19 @@
           const tdName = document.createElement('td');
           const cell = document.createElement('div');
           cell.className = 'name-cell';
+          if (isPkg) {
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.className = 'pkg-chk';
+            chk.checked = state.selectedPkgs.has(full);
+            chk.title = 'Incluir en cola PKG';
+            chk.onchange = () => {
+              if (chk.checked) state.selectedPkgs.add(full);
+              else state.selectedPkgs.delete(full);
+              updateBatchButton();
+            };
+            cell.appendChild(chk);
+          }
           const icon = document.createElement('span');
           icon.textContent = item.is_dir ? '📁' : '📄';
           const link = document.createElement('span');
@@ -839,7 +1112,7 @@
       });
     }
 
-    async function uploadFileResumable(file, destDir, idxLabel, waitForPkgInstall = false) {
+    async function uploadFileResumable(file, destDir, idxLabel, waitForPkgInstall = false, onStepProgress = null) {
       const fname = file.name;
       const total = file.size;
       const autoinstall = $('autoInstallChk').checked && fname.toLowerCase().endsWith('.pkg');
@@ -871,7 +1144,7 @@
       if (total === 0) {
         const q = new URLSearchParams({ path: destDir, name: fname });
         await uploadXhr(`/api/upload?${q.toString()}`, file, null);
-        return;
+        return { uploaded: true, installResult: null };
       }
 
       const sessionStart = performance.now();
@@ -907,7 +1180,9 @@
                 const mbps = (sentSession / (1024 * 1024)) / elapsed;
                 const bytesPerSec = sentSession / elapsed;
                 const eta = bytesPerSec > 0 ? (total - cur) / bytesPerSec : null;
-                setProgress(true, `${idxLabel} ${fname}`, (cur / total) * 100, mbps, eta);
+                const pct = (cur / total) * 100;
+                setProgress(true, `${idxLabel} ${fname}`, pct, mbps, eta);
+                if (onStepProgress) onStepProgress('upload', pct);
               });
               break;
             } catch (err) {
@@ -976,15 +1251,59 @@
           if (lastRes.task_id >= 0) {
             if (waitForPkgInstall) {
               log(`Esperando a que termine de instalar ${fname} antes de continuar la cola...`);
-              await waitForInstallCompletion(lastRes.task_id, fname);
-            } else {
-              trackInstallProgress(lastRes.task_id, fname);
+              const instRes = await waitForInstallCompletion(lastRes.task_id, fname, (st) => {
+                if (onStepProgress) onStepProgress('install', st.percent || 0);
+              });
+              return { uploaded: true, installResult: instRes };
             }
+            trackInstallProgress(lastRes.task_id, fname);
           }
         } else {
-          log(`Aviso auto-instalación PKG: ${lastRes.install_error || 'no disponible'}`);
+          const errMsg = lastRes.install_error || 'no disponible';
+          log(`Aviso auto-instalación PKG: ${errMsg}`);
+          return {
+            uploaded: true,
+            installResult: {
+              completed: false,
+              failed: true,
+              skippedAlready: isAlreadyInstalledError(errMsg),
+              error: errMsg,
+            },
+          };
         }
       }
+      return { uploaded: true, installResult: null };
+    }
+
+    function applyQueueOutcome(qItem, res) {
+      if (!qItem) return true;
+      if (!res) {
+        qItem.status = 'done';
+        qItem.detail = 'Listo';
+        return true;
+      }
+      if (res.completed) {
+        qItem.status = 'done';
+        qItem.detail = res.deleted ? 'Listo (.pkg borrado)' : 'Listo';
+        return true;
+      }
+      if (res.skippedAlready) {
+        qItem.status = 'skipped';
+        qItem.detail = 'Ya instalado (omitido)';
+        log(`Omitiendo ${qItem.name}: ya estaba instalado en PS4.`);
+        return true;
+      }
+      qItem.status = 'error';
+      qItem.detail = res.error ? `Error: ${res.error}` : 'Error';
+      return Boolean($('queueContinueErrChk').checked);
+    }
+
+    function updateQueueItemDetail(qItem, status, detail) {
+      if (!qItem) return;
+      if (qItem.status === status && qItem.detail === detail) return;
+      qItem.status = status;
+      qItem.detail = detail;
+      renderQueueBox();
     }
 
     async function handleUploadItems(items, forceTar) {
@@ -1027,24 +1346,58 @@
           if (hasNested && hasLargeFile) {
             log('Carpeta con archivos grandes (> 64 MB): subiendo en bloques reanudables de 8 MB...');
           }
-          const ordered = items.slice();
-          if (hasPkg && ordered.length > 1) {
-            ordered.sort((a, b) => {
-              const pa = pkgSortPriority(a.file ? a.file.name : '');
-              const pb = pkgSortPriority(b.file ? b.file.name : '');
-              if (pa !== pb) return pa - pb;
-              return (a.relPath || '').localeCompare(b.relPath || '');
-            });
-            log(`Cola secuencial de PKGs (${ordered.length}): ${ordered.map((x) => x.file.name).join(' -> ')}`);
-          }
+          const ordered = (hasPkg && items.length > 1)
+            ? sortPkgEntries(items, (it) => (it.file ? it.file.name : it.relPath))
+            : items.slice();
           const waitEachPkg = hasPkg && $('autoInstallChk').checked && ordered.length > 1;
+          if (waitEachPkg) {
+            log(`Cola secuencial de PKGs (${ordered.length}): ${ordered.map((x) => x.file.name).join(' -> ')}`);
+            state.queue = ordered.map((it) => ({
+              name: it.file.name,
+              path: joinPath(state.currentPath, (it.relPath || it.file.name).replace(/^\/+/, '')),
+              size: it.file.size || 0,
+              role: pkgRoleInfo(it.file.name),
+              status: 'pending',
+              detail: 'Pendiente',
+            }));
+            state.queueMode = 'running';
+            state.queueStopRequested = false;
+            renderQueueBox();
+          }
           for (let i = 0; i < ordered.length; i++) {
             const item = ordered[i];
+            const qItem = waitEachPkg ? state.queue[i] : null;
+            if (waitEachPkg && state.queueStopRequested) {
+              for (let k = i; k < state.queue.length; k++) {
+                state.queue[k].status = 'stopped';
+                state.queue[k].detail = 'Detenido';
+              }
+              renderQueueBox();
+              break;
+            }
+            if (qItem) updateQueueItemDetail(qItem, 'uploading', 'Subiendo 0%');
             const cleanRel = (item.relPath || item.file.name).replace(/^\/+/, '');
             const slashIdx = cleanRel.lastIndexOf('/');
             const subDir = slashIdx > 0 ? cleanRel.slice(0, slashIdx) : '';
             const destDir = subDir ? joinPath(state.currentPath, subDir) : state.currentPath;
-            await uploadFileResumable(item.file, destDir, `[${i + 1}/${ordered.length}]`, waitEachPkg);
+            const upRes = await uploadFileResumable(item.file, destDir, `[${i + 1}/${ordered.length}]`, waitEachPkg, (phase, pct) => {
+              if (!qItem) return;
+              const label = phase === 'install' ? `Instalando ${Math.round(pct)}%` : `Subiendo ${Math.round(pct)}%`;
+              updateQueueItemDetail(qItem, phase === 'install' ? 'installing' : 'uploading', label);
+            });
+            if (waitEachPkg && qItem) {
+              const keepGoing = applyQueueOutcome(qItem, upRes ? upRes.installResult : null);
+              renderQueueBox();
+              if (!keepGoing) {
+                log(`Cola detenida tras error en ${qItem.name}.`);
+                break;
+              }
+              if (i < ordered.length - 1 && !state.queueStopRequested) {
+                const nextItem = state.queue[i + 1];
+                updateQueueItemDetail(nextItem, 'settling', 'Pausa 1.5s...');
+                await sleepMs(QUEUE_SETTLE_DELAY_MS);
+              }
+            }
           }
         }
         await loadList();
@@ -1052,6 +1405,14 @@
       } catch (err) {
         if (err && err.cancelled) {
           setProgress(true, 'Subida cancelada', 0, 0, null);
+          if (state.queueMode === 'running') {
+            for (const qItem of state.queue) {
+              if (qItem.status === 'pending' || qItem.status === 'uploading' || qItem.status === 'settling') {
+                qItem.status = 'stopped';
+                qItem.detail = 'Cancelado';
+              }
+            }
+          }
           await loadList();
           await loadStatus();
         } else {
@@ -1059,6 +1420,11 @@
           alert('Error: ' + err.message);
         }
       } finally {
+        if (state.queueMode === 'running') {
+          state.queueMode = 'idle';
+          state.queueStopRequested = false;
+          renderQueueBox();
+        }
         state.busy = false;
         state.activeXhr = null;
         state.cancelRequested = false;
@@ -1101,32 +1467,92 @@
         state.activeXhr.abort();
       }
     };
-    $('batchInstallBtn').onclick = async () => {
-      if (!state.pkgEntries.length || state.busy) return;
-      const ordered = state.pkgEntries.slice().sort((a, b) => {
-        const pa = pkgSortPriority(a.name);
-        const pb = pkgSortPriority(b.name);
-        if (pa !== pb) return pa - pb;
-        return a.name.localeCompare(b.name);
-      });
-      const listTxt = ordered.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n');
-      if (!confirm(`Se instalarán ${ordered.length} PKGs en este orden (Base -> Update -> Fix -> DLC):\n\n${listTxt}\n\n¿Continuar?`)) {
-        return;
-      }
+    function prepareFolderQueue() {
+      if (state.busy) return;
+      const chosen = state.selectedPkgs.size > 0
+        ? state.pkgEntries.filter((p) => state.selectedPkgs.has(p.full))
+        : state.pkgEntries.slice();
+      if (!chosen.length) return;
+      const ordered = sortPkgEntries(chosen, (p) => p.name);
+      state.queue = ordered.map((p) => ({
+        name: p.name,
+        path: p.full,
+        size: p.size || 0,
+        role: pkgRoleInfo(p.name),
+        status: 'pending',
+        detail: 'Pendiente',
+      }));
+      state.queueMode = 'staging';
+      state.queueStopRequested = false;
+      renderQueueBox();
+      log(`Cola preparada (${state.queue.length} PKGs). Revisa el orden y pulsa "Iniciar Cola".`);
+      $('queueBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function runFolderQueue() {
+      if (!state.queue.length || state.busy) return;
       state.busy = true;
+      state.queueMode = 'running';
+      state.queueStopRequested = false;
+      renderQueueBox();
       try {
-        for (let i = 0; i < ordered.length; i++) {
-          log(`[Cola ${i + 1}/${ordered.length}] Instalando ${ordered[i].name}...`);
-          const res = await installPkgTarget(ordered[i].full, null, true);
-          if (res && res.failed) {
-            log(`Cola detenida en ${ordered[i].name}: ${res.error}`);
-            alert(`Cola detenida en ${ordered[i].name}: ${res.error}`);
+        for (let i = 0; i < state.queue.length; i++) {
+          if (state.queueStopRequested) {
+            for (let k = i; k < state.queue.length; k++) {
+              state.queue[k].status = 'stopped';
+              state.queue[k].detail = 'Detenido';
+            }
+            renderQueueBox();
+            log('Cola detenida por el usuario.');
             break;
+          }
+          const qItem = state.queue[i];
+          updateQueueItemDetail(qItem, 'installing', 'Iniciando 0%');
+          log(`[Cola ${i + 1}/${state.queue.length}] Instalando ${qItem.name}...`);
+          const res = await installPkgTarget(qItem.path, null, true, (st) => {
+            const prep = (st.preparing_pct > 0 && st.preparing_pct < 100) ? `Prep ${st.preparing_pct}% · ` : '';
+            updateQueueItemDetail(qItem, 'installing', `${prep}Instalando ${st.percent || 0}%`);
+          });
+          const keepGoing = applyQueueOutcome(qItem, res);
+          renderQueueBox();
+          if (!keepGoing) {
+            log(`Cola detenida en ${qItem.name}: ${res.error || 'Error'}`);
+            break;
+          }
+          if (i < state.queue.length - 1 && !state.queueStopRequested) {
+            const nextItem = state.queue[i + 1];
+            updateQueueItemDetail(nextItem, 'settling', 'Pausa 1.5s...');
+            await sleepMs(QUEUE_SETTLE_DELAY_MS);
           }
         }
       } finally {
+        state.queueMode = 'idle';
+        state.queueStopRequested = false;
         state.busy = false;
+        renderQueueBox();
       }
+    }
+
+    $('pkgSelectAllChk').onchange = (e) => {
+      if (e.target.checked) {
+        state.pkgEntries.forEach((p) => state.selectedPkgs.add(p.full));
+      } else {
+        state.selectedPkgs.clear();
+      }
+      loadList();
+    };
+    $('batchInstallBtn').onclick = () => prepareFolderQueue();
+    $('queueStartBtn').onclick = () => runFolderQueue();
+    $('queueStopBtn').onclick = () => {
+      state.queueStopRequested = true;
+      renderQueueBox();
+      log('Se detendrá la cola al terminar el elemento actual...');
+    };
+    $('queueClearBtn').onclick = () => {
+      if (state.queueMode === 'running') return;
+      state.queue = [];
+      state.queueMode = 'idle';
+      renderQueueBox();
     };
     $('pickFilesBtn').onclick = () => $('fileInput').click();
     $('pickDirBtn').onclick = () => $('dirInput').click();

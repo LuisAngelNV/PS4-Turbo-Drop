@@ -24,7 +24,7 @@ typedef struct {
     char path[1024];
 } TrackedInstall;
 
-#define MAX_TRACKED_INSTALLS 8
+#define MAX_TRACKED_INSTALLS 64
 static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
 static TrackedInstall g_tasks[MAX_TRACKED_INSTALLS];
 static int g_task_cursor = 0;

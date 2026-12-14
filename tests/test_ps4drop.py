@@ -195,6 +195,39 @@ class BaseProtocolTests:
             self.assertTrue(res_p2["deleted"])
             self.assertFalse((self.sim_root / "data" / "pkg" / "demo_homebrew.pkg").exists())
 
+            # Verify >8 sequential/tracked queue tasks (up to 64) are retained without overwriting
+            task_ids = []
+            for idx in range(12):
+                pkg_name = f"dlc_pack_{idx:02d}.pkg"
+                (self.sim_root / "data" / "pkg" / pkg_name).write_bytes(
+                    make_fake_pkg_bytes(f"IV0000-TDRO99999_00-DLC{idx:013d}")
+                )
+                q_item = urllib.parse.urlencode({"target": f"/data/pkg/{pkg_name}"})
+                st_q, res_q = http_json(self.host, self.port, "POST", f"/api/install-pkg?{q_item}")
+                self.assertEqual(st_q, 200)
+                task_ids.append((res_q["task_id"], pkg_name))
+
+            for q_tid, _ in task_ids:
+                st_q1, res_q1 = http_json(self.host, self.port, "GET", f"/api/install-status?task_id={q_tid}")
+                self.assertEqual(st_q1, 200)
+                self.assertEqual(res_q1["percent"], 50)
+                self.assertTrue(res_q1["active"])
+                st_q2, res_q2 = http_json(self.host, self.port, "GET", f"/api/install-status?task_id={q_tid}")
+                self.assertEqual(st_q2, 200)
+                self.assertEqual(res_q2["percent"], 100)
+                self.assertTrue(res_q2["completed"])
+
+    def test_web_ui_contains_pkg_queue_controls(self):
+        conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        html = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertIn('id="queueBox"', html)
+        self.assertIn('id="pkgSelectAllChk"', html)
+        self.assertIn("QUEUE_SETTLE_DELAY_MS", html)
+
     def test_tar_folder_upload_and_download(self):
         with tempfile.TemporaryDirectory() as td:
             src_dir = Path(td) / "my_roms"
