@@ -265,7 +265,11 @@ static void handle_status(TurboServer *srv, int fd) {
         if (i > 0 && !fs_dir_exists(real_path)) continue;
         uint64_t free_b = 0, total_b = 0;
         fs_storage_stats(real_path, &free_b, &total_b);
+#ifdef __ORBIS__
+        if (i > 0 && total_b < (16ULL * 1024ULL * 1024ULL)) continue;
+#else
         if (i > 0 && total_b == 0) continue;
+#endif
         pos += snprintf(
             buf + pos, sizeof(buf) - (size_t)pos,
             "%s{\"path\":\"%s\",\"label\":\"%s\",\"free_bytes\":%llu,\"total_bytes\":%llu}",
@@ -318,11 +322,11 @@ static void handle_list(TurboServer *srv, int fd, const char *query) {
 
         char full[1024];
         snprintf(full, sizeof(full), "%s/%s", real_path, ent->d_name);
-        struct stat st;
-        if (stat(full, &st) != 0) continue;
+        FsStatInfo st;
+        if (fs_stat_info(full, &st) != 0) continue;
 
-        int is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
-        uint64_t fsz = is_dir ? 0ULL : (uint64_t)st.st_size;
+        int is_dir = st.is_dir;
+        uint64_t fsz = is_dir ? 0ULL : st.size;
 
         char esc_name[512];
         fs_json_escape(ent->d_name, esc_name, sizeof(esc_name));
@@ -340,7 +344,7 @@ static void handle_list(TurboServer *srv, int fd, const char *query) {
             esc_name,
             is_dir ? "true" : "false",
             (unsigned long long)fsz,
-            (unsigned long long)st.st_mtime
+            (unsigned long long)st.mtime_sec
         );
         first = 0;
     }
@@ -373,11 +377,11 @@ static void handle_upload_status(TurboServer *srv, int fd, const char *query) {
     snprintf(part_path, sizeof(part_path), "%s/%s.part", real_dir, fname);
     snprintf(meta_path, sizeof(meta_path), "%s/%s.part.meta", real_dir, fname);
 
-    struct stat st_final, st_part;
-    int exists_final = (stat(final_path, &st_final) == 0 && S_ISREG(st_final.st_mode));
-    uint64_t final_size = exists_final ? (uint64_t)st_final.st_size : 0ULL;
-    uint64_t part_size = (stat(part_path, &st_part) == 0 && S_ISREG(st_part.st_mode))
-        ? (uint64_t)st_part.st_size
+    FsStatInfo st_final, st_part;
+    int exists_final = (fs_stat_info(final_path, &st_final) == 0 && st_final.is_reg);
+    uint64_t final_size = exists_final ? st_final.size : 0ULL;
+    uint64_t part_size = (fs_stat_info(part_path, &st_part) == 0 && st_part.is_reg)
+        ? st_part.size
         : 0ULL;
     uint64_t total_size = read_part_meta(meta_path);
 
@@ -472,9 +476,17 @@ static void handle_upload(
     const char *write_path = chunked_mode ? part_path : final_path;
 
     if (chunked_mode && offset > 0) {
-        struct stat st;
-        if (stat(part_path, &st) != 0 || (uint64_t)st.st_size < offset) {
+        FsStatInfo st;
+        if (fs_stat_info(part_path, &st) != 0 || st.size < offset) {
+            unsigned char *tmp_buf = (unsigned char *)malloc(65536);
+            if (tmp_buf) {
+                uint64_t rem = content_len > init_len ? (content_len - init_len) : 0;
+                drain_socket_quiet(fd, tmp_buf, 65536, rem);
+                free(tmp_buf);
+            }
             send_json_error(fd, 409, "Conflict", "Offset excede tamano parcial en PS4");
+            shutdown(fd, SHUT_WR);
+            usleep(30000);
             return;
         }
     }
@@ -709,13 +721,13 @@ static void handle_download(TurboServer *srv, int fd, const char *query, const c
         return;
     }
 
-    struct stat st;
-    if (stat(real_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    FsStatInfo st;
+    if (fs_stat_info(real_path, &st) != 0 || !st.is_reg) {
         send_json_error(fd, 404, "Not Found", "Archivo no encontrado");
         return;
     }
 
-    uint64_t fsize = (uint64_t)st.st_size;
+    uint64_t fsize = st.size;
     uint64_t range_start = 0;
     uint64_t range_end = (fsize > 0) ? (fsize - 1) : 0;
     int has_range = parse_range_header(req_headers, fsize, &range_start, &range_end);
@@ -862,8 +874,8 @@ static void handle_checksum(TurboServer *srv, int fd, const char *query) {
         send_json_error(fd, 400, "Bad Request", "Ruta invalida");
         return;
     }
-    struct stat st;
-    if (stat(real_path, &st) != 0 || !S_ISREG(st.st_mode)) {
+    FsStatInfo st;
+    if (fs_stat_info(real_path, &st) != 0 || !st.is_reg) {
         send_json_error(fd, 404, "Not Found", "Archivo no encontrado");
         return;
     }
@@ -880,7 +892,7 @@ static void handle_checksum(TurboServer *srv, int fd, const char *query) {
     snprintf(
         resp, sizeof(resp),
         "{\"ok\":true,\"path\":\"%s\",\"size\":%llu,\"sha256\":\"%s\"}",
-        esc, (unsigned long long)st.st_size, hex
+        esc, (unsigned long long)st.size, hex
     );
     send_json_response(fd, 200, "OK", resp);
 }
@@ -966,7 +978,9 @@ static void handle_delete(TurboServer *srv, int fd, const char *query) {
         return;
     }
     if (fs_rm_rf(real_path) != 0) {
-        send_json_error(fd, 500, "Internal Server Error", "No se pudo borrar");
+        char msg[256];
+        snprintf(msg, sizeof(msg), "No se pudo borrar: %s", strerror(errno));
+        send_json_error(fd, 500, "Internal Server Error", msg);
         return;
     }
     send_json_response(fd, 200, "OK", "{\"ok\":true}");

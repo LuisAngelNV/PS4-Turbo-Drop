@@ -1,4 +1,5 @@
 #include "pkg_install.h"
+#include "fs_utils.h"
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -131,12 +132,12 @@ int ps4_read_pkg_header(const char *file_path, char content_id_out[37], uint64_t
     int fd = open(file_path, O_RDONLY);
     if (fd < 0) return -1;
 
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
+    FsStatInfo st;
+    if (fs_fstat_info(fd, &st) != 0) {
         close(fd);
         return -1;
     }
-    if (size_out) *size_out = (uint64_t)st.st_size;
+    if (size_out) *size_out = st.size;
 
     unsigned char hdr[0x68];
     ssize_t rd = read(fd, hdr, sizeof(hdr));

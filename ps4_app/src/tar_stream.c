@@ -315,9 +315,9 @@ static void build_ustar_header(unsigned char *hdr, const char *rel_path, uint64_
 }
 
 static int walk_calc_size(const char *disk_path, const char *arc_path, uint64_t *total) {
-    struct stat st;
-    if (lstat(disk_path, &st) != 0) return -1;
-    if (S_ISDIR(st.st_mode)) {
+    FsStatInfo st;
+    if (fs_stat_info(disk_path, &st) != 0) return -1;
+    if (st.is_dir) {
         (void)arc_path;
         *total += 512ULL;
         DIR *d = opendir(disk_path);
@@ -335,8 +335,8 @@ static int walk_calc_size(const char *disk_path, const char *arc_path, uint64_t 
             }
         }
         closedir(d);
-    } else if (S_ISREG(st.st_mode)) {
-        uint64_t fsz = (uint64_t)st.st_size;
+    } else if (st.is_reg) {
+        uint64_t fsz = st.size;
         *total += 512ULL + ((fsz + 511ULL) / 512ULL) * 512ULL;
     }
     return 0;
@@ -364,12 +364,12 @@ static int walk_stream_dir(
     tar_progress_cb progress_cb,
     void *userdata
 ) {
-    struct stat st;
-    if (lstat(disk_path, &st) != 0) return -1;
+    FsStatInfo st;
+    if (fs_stat_info(disk_path, &st) != 0) return -1;
 
     unsigned char hdr[512];
-    if (S_ISDIR(st.st_mode)) {
-        build_ustar_header(hdr, arc_path, 0, 1, (uint64_t)st.st_mtime);
+    if (st.is_dir) {
+        build_ustar_header(hdr, arc_path, 0, 1, st.mtime_sec);
         if (send_all(sock_fd, hdr, 512) != 0) return -1;
         *bytes_sent += 512;
 
@@ -388,9 +388,9 @@ static int walk_stream_dir(
             }
         }
         closedir(d);
-    } else if (S_ISREG(st.st_mode)) {
-        uint64_t fsz = (uint64_t)st.st_size;
-        build_ustar_header(hdr, arc_path, fsz, 0, (uint64_t)st.st_mtime);
+    } else if (st.is_reg) {
+        uint64_t fsz = st.size;
+        build_ustar_header(hdr, arc_path, fsz, 0, st.mtime_sec);
         if (send_all(sock_fd, hdr, 512) != 0) return -1;
         *bytes_sent += 512;
 

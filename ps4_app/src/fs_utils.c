@@ -12,12 +12,100 @@
 
 #ifdef __ORBIS__
 #include <sys/statfs.h>
+
+/* Orbis OS (FreeBSD 9 ABI) struct stat uses uint16_t st_mode + uint16_t st_nlink,
+ * whereas OpenOrbis musl defines mode_t as uint32_t (shifting st_size from 72 to 80,
+ * causing st.st_size to read st_blocks). Also musl's lstat()/fstatat() returns ENOSYS. */
+typedef struct {
+    uint32_t st_dev;
+    uint32_t st_ino;
+    uint16_t st_mode;
+    uint16_t st_nlink;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t st_rdev;
+    int64_t  st_atime_sec;
+    int64_t  st_atime_nsec;
+    int64_t  st_mtime_sec;
+    int64_t  st_mtime_nsec;
+    int64_t  st_ctime_sec;
+    int64_t  st_ctime_nsec;
+    int64_t  st_size;
+    int64_t  st_blocks;
+    uint32_t st_blksize;
+    uint32_t st_flags;
+    uint32_t st_gen;
+    int32_t  st_lspare;
+    int64_t  st_birthtime_sec;
+    int64_t  st_birthtime_nsec;
+} OrbisRawStat;
+
+_Static_assert(offsetof(OrbisRawStat, st_mode) == 8, "Orbis st_mode offset");
+_Static_assert(offsetof(OrbisRawStat, st_mtime_sec) == 40, "Orbis st_mtime offset");
+_Static_assert(offsetof(OrbisRawStat, st_size) == 72, "Orbis st_size offset");
+_Static_assert(offsetof(OrbisRawStat, st_blocks) == 80, "Orbis st_blocks offset");
+
+typedef union {
+    OrbisRawStat raw;
+    struct stat compat;
+    unsigned char pad[256];
+} OrbisStatBuf;
 #elif defined(__has_include)
 #if __has_include(<sys/statvfs.h>)
 #include <sys/statvfs.h>
 #define HAVE_STATVFS 1
 #endif
 #endif
+
+int fs_stat_info(const char *path, FsStatInfo *out) {
+    if (!path || !out) return -1;
+    memset(out, 0, sizeof(*out));
+#ifdef __ORBIS__
+    OrbisStatBuf sb;
+    memset(&sb, 0, sizeof(sb));
+    if (stat(path, &sb.compat) != 0) return -1;
+    out->mode = (uint32_t)sb.raw.st_mode;
+    out->is_dir = S_ISDIR(sb.raw.st_mode) ? 1 : 0;
+    out->is_reg = S_ISREG(sb.raw.st_mode) ? 1 : 0;
+    out->size = (sb.raw.st_size > 0) ? (uint64_t)sb.raw.st_size : 0ULL;
+    out->mtime_sec = (sb.raw.st_mtime_sec > 0) ? (uint64_t)sb.raw.st_mtime_sec : 0ULL;
+    return 0;
+#else
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    out->mode = (uint32_t)st.st_mode;
+    out->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+    out->is_reg = S_ISREG(st.st_mode) ? 1 : 0;
+    out->size = (st.st_size > 0) ? (uint64_t)st.st_size : 0ULL;
+    out->mtime_sec = (st.st_mtime > 0) ? (uint64_t)st.st_mtime : 0ULL;
+    return 0;
+#endif
+}
+
+int fs_fstat_info(int fd, FsStatInfo *out) {
+    if (fd < 0 || !out) return -1;
+    memset(out, 0, sizeof(*out));
+#ifdef __ORBIS__
+    OrbisStatBuf sb;
+    memset(&sb, 0, sizeof(sb));
+    if (fstat(fd, &sb.compat) != 0) return -1;
+    out->mode = (uint32_t)sb.raw.st_mode;
+    out->is_dir = S_ISDIR(sb.raw.st_mode) ? 1 : 0;
+    out->is_reg = S_ISREG(sb.raw.st_mode) ? 1 : 0;
+    out->size = (sb.raw.st_size > 0) ? (uint64_t)sb.raw.st_size : 0ULL;
+    out->mtime_sec = (sb.raw.st_mtime_sec > 0) ? (uint64_t)sb.raw.st_mtime_sec : 0ULL;
+    return 0;
+#else
+    struct stat st;
+    if (fstat(fd, &st) != 0) return -1;
+    out->mode = (uint32_t)st.st_mode;
+    out->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+    out->is_reg = S_ISREG(st.st_mode) ? 1 : 0;
+    out->size = (st.st_size > 0) ? (uint64_t)st.st_size : 0ULL;
+    out->mtime_sec = (st.st_mtime > 0) ? (uint64_t)st.st_mtime : 0ULL;
+    return 0;
+#endif
+}
 
 static int hex_val(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -129,10 +217,10 @@ int fs_mkdir_p(const char *path, mode_t mode) {
 }
 
 int fs_rm_rf(const char *path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return -1;
+    FsStatInfo st;
+    if (fs_stat_info(path, &st) != 0) return -1;
 
-    if (!S_ISDIR(st.st_mode)) {
+    if (!st.is_dir) {
         return unlink(path);
     }
 
@@ -160,9 +248,9 @@ int fs_rm_rf(const char *path) {
 }
 
 int fs_dir_exists(const char *path) {
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    return S_ISDIR(st.st_mode) ? 1 : 0;
+    FsStatInfo st;
+    if (fs_stat_info(path, &st) != 0) return 0;
+    return st.is_dir;
 }
 
 void fs_storage_stats(const char *path, uint64_t *free_bytes, uint64_t *total_bytes) {
