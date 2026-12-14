@@ -321,7 +321,7 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
             if route == "/api/status":
                 self._send_json(200, {
                     "app": "PS4 TurboDrop (Mock)",
-                    "version": "1.2.0",
+                    "version": "1.3.0",
                     "ip": _local_ip(),
                     "port": port,
                     "sandbox_escaped": True,

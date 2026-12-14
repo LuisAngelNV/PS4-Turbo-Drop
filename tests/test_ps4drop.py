@@ -61,6 +61,10 @@ class BaseProtocolTests:
         self.assertEqual(resp.status, 200)
         self.assertIn("PS4 TurboDrop", html)
         self.assertIn("uploadFileResumable", html)
+        self.assertIn("cancelUploadBtn", html)
+        self.assertIn("batchInstallBtn", html)
+        self.assertIn("pkgSortPriority", html)
+        self.assertIn("/api/install-status", html)
 
     def test_status_and_mkdir_and_delete(self):
         status, data = http_json(self.host, self.port, "GET", "/api/status")

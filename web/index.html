@@ -264,7 +264,10 @@
       <div class="progress-box" id="progressBox">
         <div class="progress-top">
           <strong id="progressLabel">Enviando...</strong>
-          <span id="progressStats">0% · 0.0 MB/s</span>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span id="progressStats">0% · 0.0 MB/s</span>
+            <button class="btn danger sm" id="cancelUploadBtn" type="button" style="padding:4px 9px; font-size:0.76rem;">Cancelar</button>
+          </div>
         </div>
         <div class="bar-bg"><div class="bar-fill" id="progressBar"></div></div>
       </div>
@@ -282,6 +285,7 @@
       <div class="toolbar">
         <div class="breadcrumbs" id="breadcrumbs">/data</div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button class="btn ok sm" id="batchInstallBtn" style="display:none;">Instalar PKGs (0)</button>
           <button class="btn sm" id="newFolderBtn">+ Carpeta</button>
           <button class="btn sm" id="downloadDirBtn">Descargar Carpeta (.tar)</button>
           <button class="btn sm" id="refreshBtn">Actualizar</button>
@@ -315,7 +319,10 @@
     const state = {
       currentPath: '/data',
       storages: [],
+      pkgEntries: [],
       busy: false,
+      activeXhr: null,
+      cancelRequested: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -440,7 +447,7 @@
       $('installBar').style.width = `${Math.min(100, Math.max(0, pct))}%`;
     }
 
-    function trackInstallProgress(taskId, nameLabel) {
+    function trackInstallProgress(taskId, nameLabel, onDone = null) {
       if (activeInstallTimer) {
         clearTimeout(activeInstallTimer);
         activeInstallTimer = null;
@@ -457,8 +464,9 @@
           if (st.failed) {
             setInstallProgress(true, `Error instalando ${shortName}`, st.percent || 0, st.error || 'Error BGFT');
             log(`Error instalando ${shortName} (task=${taskId}): ${st.error || 'desconocido'}`);
-            alert(`Error instalando en PS4: ${st.error || 'falló BGFT'}`);
             activeInstallTimer = null;
+            if (onDone) onDone({ completed: false, failed: true, error: st.error || 'Error BGFT' });
+            else alert(`Error instalando en PS4: ${st.error || 'falló BGFT'}`);
             return;
           }
 
@@ -470,6 +478,7 @@
             await loadList();
             await loadStatus();
             activeInstallTimer = null;
+            if (onDone) onDone({ completed: true, failed: false, deleted: st.deleted });
             return;
           }
 
@@ -484,13 +493,28 @@
         } catch (err) {
           log(`Aviso monitor instalación (task=${taskId}): ${err.message}`);
           activeInstallTimer = null;
+          if (onDone) onDone({ completed: false, failed: true, error: err.message });
         }
       };
 
       activeInstallTimer = setTimeout(poll, 800);
     }
 
-    async function installPkgTarget(target, deleteAfter = null) {
+    function waitForInstallCompletion(taskId, nameLabel) {
+      return new Promise((resolve) => {
+        trackInstallProgress(taskId, nameLabel, resolve);
+      });
+    }
+
+    function pkgSortPriority(filename) {
+      const n = (filename || '').toLowerCase();
+      if (/(^|[._\-\s\[(])(dlc|addcont|unlock)([._\-\s\])]|$)/.test(n)) return 3;
+      if (/(^|[._\-\s\[(])(fix|backport)([._\-\s\])]|$)/.test(n)) return 2;
+      if (/(^|[._\-\s\[(])(update|patch)([._\-\s\])]|$)/.test(n)) return 1;
+      return 0;
+    }
+
+    async function installPkgTarget(target, deleteAfter = null, waitFinish = false) {
       try {
         const delFlag = deleteAfter === null ? $('deleteAfterChk').checked : Boolean(deleteAfter);
         log(`Iniciando instalación PKG: ${target}${delFlag ? ' (se borrará al 100%)' : ''}`);
@@ -502,10 +526,15 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Error instalando PKG');
         log(`Instalación iniciada en PS4 (task_id=${data.task_id}). Siguiendo progreso en vivo...`);
+        if (waitFinish) {
+          return await waitForInstallCompletion(data.task_id, target);
+        }
         trackInstallProgress(data.task_id, target);
+        return { completed: false, started: true };
       } catch (err) {
         log('Error instalando PKG: ' + err.message);
-        alert('Error instalando PKG: ' + err.message);
+        if (!waitFinish) alert('Error instalando PKG: ' + err.message);
+        return { completed: false, failed: true, error: err.message };
       }
     }
 
@@ -535,6 +564,16 @@
           if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
           return a.name.localeCompare(b.name);
         });
+        state.pkgEntries = entries
+          .filter((e) => !e.is_dir && e.name.toLowerCase().endsWith('.pkg'))
+          .map((e) => ({ name: e.name, full: joinPath(state.currentPath, e.name) }));
+        const batchBtn = $('batchInstallBtn');
+        if (state.pkgEntries.length >= 2) {
+          batchBtn.style.display = 'inline-block';
+          batchBtn.textContent = `Instalar PKGs (${state.pkgEntries.length})`;
+        } else {
+          batchBtn.style.display = 'none';
+        }
 
         tbody.innerHTML = '';
         if (state.currentPath !== '/') {
@@ -756,12 +795,17 @@
     function uploadXhr(url, body, onProgress) {
       return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        state.activeXhr = xhr;
+        const clearActive = () => {
+          if (state.activeXhr === xhr) state.activeXhr = null;
+        };
         xhr.open('POST', url, true);
         xhr.timeout = 120000;
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
         };
         xhr.onload = () => {
+          clearActive();
           let data = {};
           try {
             data = JSON.parse(xhr.responseText || '{}');
@@ -776,17 +820,36 @@
           err.fatal = !isTransientMsg && xhr.status !== 408 && xhr.status !== 429 && xhr.status !== 503;
           reject(err);
         };
-        xhr.ontimeout = () => reject(new Error('Tiempo de espera agotado en transferencia'));
-        xhr.onerror = () => reject(new Error('Error de red durante la transferencia (conexión cortada o rechazada por PS4)'));
+        xhr.ontimeout = () => {
+          clearActive();
+          reject(new Error('Tiempo de espera agotado en transferencia'));
+        };
+        xhr.onerror = () => {
+          clearActive();
+          reject(new Error('Error de red durante la transferencia (conexión cortada o rechazada por PS4)'));
+        };
+        xhr.onabort = () => {
+          clearActive();
+          const err = new Error('Subida cancelada por el usuario');
+          err.cancelled = true;
+          err.fatal = true;
+          reject(err);
+        };
         xhr.send(body);
       });
     }
 
-    async function uploadFileResumable(file, destDir, idxLabel) {
+    async function uploadFileResumable(file, destDir, idxLabel, waitForPkgInstall = false) {
       const fname = file.name;
       const total = file.size;
       const autoinstall = $('autoInstallChk').checked && fname.toLowerCase().endsWith('.pkg');
       const deleteAfter = autoinstall && $('deleteAfterChk').checked;
+
+      if (state.cancelRequested) {
+        const err = new Error('Subida cancelada por el usuario');
+        err.cancelled = true;
+        throw err;
+      }
 
       let offset = 0;
       const stRes = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
@@ -815,61 +878,91 @@
       const startOffset = offset;
       let lastRes = {};
 
-      while (offset < total) {
-        const end = Math.min(total, offset + CHUNK_SIZE);
-        const slice = file.slice(offset, end);
-        const q = new URLSearchParams({
-          path: destDir,
-          name: fname,
-          offset: String(offset),
-          total: String(total),
-          autoinstall: autoinstall ? '1' : '0',
-          delete_after: deleteAfter ? '1' : '0',
-        });
+      try {
+        while (offset < total) {
+          if (state.cancelRequested) {
+            const err = new Error('Subida cancelada por el usuario');
+            err.cancelled = true;
+            throw err;
+          }
+          const end = Math.min(total, offset + CHUNK_SIZE);
+          const slice = file.slice(offset, end);
+          const q = new URLSearchParams({
+            path: destDir,
+            name: fname,
+            offset: String(offset),
+            total: String(total),
+            autoinstall: autoinstall ? '1' : '0',
+            delete_after: deleteAfter ? '1' : '0',
+          });
 
-        let attempt = 0;
-        let syncedFromStatus = false;
-        while (true) {
-          try {
-            lastRes = await uploadXhr(`/api/upload?${q.toString()}`, slice, (loaded) => {
-              const cur = offset + loaded;
-              const sentSession = cur - startOffset;
-              const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
-              const mbps = (sentSession / (1024 * 1024)) / elapsed;
-              const bytesPerSec = sentSession / elapsed;
-              const eta = bytesPerSec > 0 ? (total - cur) / bytesPerSec : null;
-              setProgress(true, `${idxLabel} ${fname}`, (cur / total) * 100, mbps, eta);
-            });
-            break;
-          } catch (err) {
-            if (err && err.fatal) throw err;
-            attempt++;
-            if (attempt > MAX_RETRIES) throw err;
-            const waitMs = Math.min(8000, 1000 * attempt);
-            log(`Corte en ${fname} @ ${fmtBytes(offset)} (${err.message}). Reintento ${attempt}/${MAX_RETRIES} en ${waitMs / 1000}s...`);
-            await new Promise((r) => setTimeout(r, waitMs));
+          let attempt = 0;
+          let syncedFromStatus = false;
+          while (true) {
             try {
-              const stR = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
-              if (stR.ok) {
-                const st = await stR.json();
-                if (st.exists_final && st.final_size === total) {
-                  offset = total;
-                  syncedFromStatus = true;
-                  break;
-                }
-                if (st.total_size === total && st.part_size > offset && st.part_size <= total) {
-                  offset = st.part_size;
-                  log(`Sincronizado avance previo en PS4: ${fmtBytes(offset)} / ${fmtBytes(total)}`);
-                  syncedFromStatus = true;
-                  break;
-                }
+              lastRes = await uploadXhr(`/api/upload?${q.toString()}`, slice, (loaded) => {
+                const cur = offset + loaded;
+                const sentSession = cur - startOffset;
+                const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
+                const mbps = (sentSession / (1024 * 1024)) / elapsed;
+                const bytesPerSec = sentSession / elapsed;
+                const eta = bytesPerSec > 0 ? (total - cur) / bytesPerSec : null;
+                setProgress(true, `${idxLabel} ${fname}`, (cur / total) * 100, mbps, eta);
+              });
+              break;
+            } catch (err) {
+              if (state.cancelRequested || (err && err.cancelled)) {
+                const ce = new Error('Subida cancelada por el usuario');
+                ce.cancelled = true;
+                throw ce;
               }
-            } catch {}
+              if (err && err.fatal) throw err;
+              attempt++;
+              if (attempt > MAX_RETRIES) throw err;
+              const waitMs = Math.min(8000, 1000 * attempt);
+              log(`Corte en ${fname} @ ${fmtBytes(offset)} (${err.message}). Reintento ${attempt}/${MAX_RETRIES} en ${waitMs / 1000}s...`);
+              await new Promise((r) => setTimeout(r, waitMs));
+              if (state.cancelRequested) {
+                const ce = new Error('Subida cancelada por el usuario');
+                ce.cancelled = true;
+                throw ce;
+              }
+              try {
+                const stR = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
+                if (stR.ok) {
+                  const st = await stR.json();
+                  if (st.exists_final && st.final_size === total) {
+                    offset = total;
+                    syncedFromStatus = true;
+                    break;
+                  }
+                  if (st.total_size === total && st.part_size > offset && st.part_size <= total) {
+                    offset = st.part_size;
+                    log(`Sincronizado avance previo en PS4: ${fmtBytes(offset)} / ${fmtBytes(total)}`);
+                    syncedFromStatus = true;
+                    break;
+                  }
+                }
+              } catch {}
+            }
+          }
+          if (!syncedFromStatus) {
+            offset = end;
           }
         }
-        if (!syncedFromStatus) {
-          offset = end;
+      } catch (err) {
+        if (err && err.cancelled) {
+          const dropPart = confirm(
+            `Subida cancelada en "${fname}".\n\n¿Aceptar para BORRAR el archivo parcial (.part) en PS4?\n(Cancelar = conservar .part para reanudar después)`
+          );
+          if (dropPart) {
+            await fetch(`/api/upload-part?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`, { method: 'DELETE' }).catch(() => {});
+            log(`Cancelado y limpiado .part: ${fname}`);
+          } else {
+            log(`Subida pausada/cancelada (conservando .part para reanudar): ${fname}`);
+          }
         }
+        throw err;
       }
 
       const elapsed = Math.max(0.001, (performance.now() - sessionStart) / 1000);
@@ -881,7 +974,12 @@
         if (lastRes.install_ok) {
           log(`Auto-instalación PKG iniciada en PS4 (task_id=${lastRes.task_id})`);
           if (lastRes.task_id >= 0) {
-            trackInstallProgress(lastRes.task_id, fname);
+            if (waitForPkgInstall) {
+              log(`Esperando a que termine de instalar ${fname} antes de continuar la cola...`);
+              await waitForInstallCompletion(lastRes.task_id, fname);
+            } else {
+              trackInstallProgress(lastRes.task_id, fname);
+            }
           }
         } else {
           log(`Aviso auto-instalación PKG: ${lastRes.install_error || 'no disponible'}`);
@@ -902,9 +1000,13 @@
         if (!proceed) return;
       }
       state.busy = true;
+      state.cancelRequested = false;
+      $('cancelUploadBtn').disabled = false;
       try {
+        const hasPkg = items.some((i) => i.file && i.file.name.toLowerCase().endsWith('.pkg'));
         const hasNested = items.some((i) => i.relPath.includes('/'));
-        const useTar = forceTar || hasNested || ($('autoTarChk').checked && items.length > 3);
+        const hasLargeFile = items.some((i) => i.file && i.file.size > 64 * 1024 * 1024);
+        const useTar = !hasPkg && !hasLargeFile && (forceTar || hasNested || ($('autoTarChk').checked && items.length > 3));
 
         if (useTar) {
           log(`Empaquetando ${items.length} archivo(s) en stream Turbo .tar -> ${state.currentPath}`);
@@ -922,17 +1024,45 @@
           setProgress(true, 'Completado', 100, speed, 0);
           log(`Turbo .tar completado: ${data.files || items.length} archivos (${fmtBytes(totalBytes)}) en ${elapsed.toFixed(2)}s @ ${speed.toFixed(2)} MB/s`);
         } else {
-          for (let i = 0; i < items.length; i++) {
-            await uploadFileResumable(items[i].file, state.currentPath, `[${i + 1}/${items.length}]`);
+          if (hasNested && hasLargeFile) {
+            log('Carpeta con archivos grandes (> 64 MB): subiendo en bloques reanudables de 8 MB...');
+          }
+          const ordered = items.slice();
+          if (hasPkg && ordered.length > 1) {
+            ordered.sort((a, b) => {
+              const pa = pkgSortPriority(a.file ? a.file.name : '');
+              const pb = pkgSortPriority(b.file ? b.file.name : '');
+              if (pa !== pb) return pa - pb;
+              return (a.relPath || '').localeCompare(b.relPath || '');
+            });
+            log(`Cola secuencial de PKGs (${ordered.length}): ${ordered.map((x) => x.file.name).join(' -> ')}`);
+          }
+          const waitEachPkg = hasPkg && $('autoInstallChk').checked && ordered.length > 1;
+          for (let i = 0; i < ordered.length; i++) {
+            const item = ordered[i];
+            const cleanRel = (item.relPath || item.file.name).replace(/^\/+/, '');
+            const slashIdx = cleanRel.lastIndexOf('/');
+            const subDir = slashIdx > 0 ? cleanRel.slice(0, slashIdx) : '';
+            const destDir = subDir ? joinPath(state.currentPath, subDir) : state.currentPath;
+            await uploadFileResumable(item.file, destDir, `[${i + 1}/${ordered.length}]`, waitEachPkg);
           }
         }
         await loadList();
         await loadStatus();
       } catch (err) {
-        log('Error en subida: ' + err.message);
-        alert('Error: ' + err.message);
+        if (err && err.cancelled) {
+          setProgress(true, 'Subida cancelada', 0, 0, null);
+          await loadList();
+          await loadStatus();
+        } else {
+          log('Error en subida: ' + err.message);
+          alert('Error: ' + err.message);
+        }
       } finally {
         state.busy = false;
+        state.activeXhr = null;
+        state.cancelRequested = false;
+        $('cancelUploadBtn').disabled = false;
       }
     }
 
@@ -962,6 +1092,42 @@
       return [];
     }
 
+    $('cancelUploadBtn').onclick = () => {
+      if (!state.busy) return;
+      state.cancelRequested = true;
+      $('cancelUploadBtn').disabled = true;
+      $('progressLabel').textContent = 'Cancelando subida...';
+      if (state.activeXhr) {
+        state.activeXhr.abort();
+      }
+    };
+    $('batchInstallBtn').onclick = async () => {
+      if (!state.pkgEntries.length || state.busy) return;
+      const ordered = state.pkgEntries.slice().sort((a, b) => {
+        const pa = pkgSortPriority(a.name);
+        const pb = pkgSortPriority(b.name);
+        if (pa !== pb) return pa - pb;
+        return a.name.localeCompare(b.name);
+      });
+      const listTxt = ordered.map((p, idx) => `${idx + 1}. ${p.name}`).join('\n');
+      if (!confirm(`Se instalarán ${ordered.length} PKGs en este orden (Base -> Update -> Fix -> DLC):\n\n${listTxt}\n\n¿Continuar?`)) {
+        return;
+      }
+      state.busy = true;
+      try {
+        for (let i = 0; i < ordered.length; i++) {
+          log(`[Cola ${i + 1}/${ordered.length}] Instalando ${ordered[i].name}...`);
+          const res = await installPkgTarget(ordered[i].full, null, true);
+          if (res && res.failed) {
+            log(`Cola detenida en ${ordered[i].name}: ${res.error}`);
+            alert(`Cola detenida en ${ordered[i].name}: ${res.error}`);
+            break;
+          }
+        }
+      } finally {
+        state.busy = false;
+      }
+    };
     $('pickFilesBtn').onclick = () => $('fileInput').click();
     $('pickDirBtn').onclick = () => $('dirInput').click();
     $('refreshBtn').onclick = () => { loadStatus(); loadList(); };

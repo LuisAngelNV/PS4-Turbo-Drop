@@ -45,7 +45,7 @@ static void set_active_install(TurboServer *srv, int task_id, const char *name) 
     } else {
         snprintf(srv->active_install_name, sizeof(srv->active_install_name), "PKG");
     }
-    snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (0%%)", srv->active_install_name);
+    snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO (0%%): %s", srv->active_install_name);
     pthread_mutex_unlock(&srv->stats_lock);
 }
 
@@ -265,7 +265,7 @@ static void handle_status(TurboServer *srv, int fd) {
     char buf[2048];
     int pos = snprintf(
         buf, sizeof(buf),
-        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.2.0\",\"ip\":\"%s\",\"port\":%d,"
+        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.3.0\",\"ip\":\"%s\",\"port\":%d,"
         "\"sandbox_escaped\":%s,\"default_root\":\"/data\",\"storages\":[",
         srv->ip_str, srv->port, srv->sandbox_escaped ? "true" : "false"
     );
@@ -983,7 +983,7 @@ static void handle_install_status(TurboServer *srv, int fd, const char *query) {
             snprintf(srv->last_event, sizeof(srv->last_event), "ERROR INSTALL (0X%08X)", p.error_code);
             srv->active_install_task_id = -1;
         } else {
-            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (%d%%)", srv->active_install_name, p.percent);
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO (%d%%): %s", p.percent, srv->active_install_name);
         }
     }
     pthread_mutex_unlock(&srv->stats_lock);
@@ -1307,7 +1307,7 @@ void turbo_server_poll_install(TurboServer *srv) {
             snprintf(srv->last_event, sizeof(srv->last_event), "ERROR INSTALL (0X%08X)", p.error_code);
             srv->active_install_task_id = -1;
         } else {
-            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (%d%%)", name, p.percent);
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO (%d%%): %s", p.percent, name);
         }
     }
     pthread_mutex_unlock(&srv->stats_lock);

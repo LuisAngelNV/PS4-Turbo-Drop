@@ -33,14 +33,16 @@
 
 ## Funciones principales
 
-1. **Stream binario directo + Subidas Reanudables (bloques de 8 MB en Web UI / 32 MB en CLI):**
-   - Buffers de socket de hasta 4 MB (`TCP_NODELAY`) y escritura a disco en bloques de **1 MB**.
-   - Si se corta el Wi-Fi o se apaga la pantalla del celular a la mitad de un archivo grande, al volver a enviarlo **continúa exactamente desde el último bloque `.part`** (con reintentos sincronizados por `/api/upload-status` y verificación **SHA-256** opcional).
+1. **Stream binario directo + Subidas Reanudables + Botón Cancelar:**
+   - Buffers de socket de hasta 4 MB (`TCP_NODELAY`) y escritura a disco en bloques de **1 MB** (bloques reanudables de **8 MB** en Web UI / **32 MB** en CLI).
+   - Si se corta el Wi-Fi o se apaga la pantalla del celular, al volver a enviarlo **continúa exactamente desde el último bloque `.part`** (con reintentos sincronizados por `/api/upload-status` y verificación **SHA-256** opcional).
+   - Incluye botón **Cancelar** en vivo para abortar la subida y elegir si conservar o limpiar el archivo `.part` en la PS4.
    - Descargas desde la PS4 también soportan **HTTP `Range` (`206 Partial Content`)** para reanudar descargas interrumpidas.
-2. **Instalación automática / directa de `.pkg` con progreso en vivo (BGFT):**
-   - **Auto-instalar al terminar (Web UI y CLI `--autoinstall`):** al subir un `.pkg` desde celular o PC, al llegar al 100% la PS4 dispara automáticamente la instalación en segundo plano (`libSceBgft` + `libSceAppInstUtil`), muestra el **progreso en tiempo real** tanto en la Web UI como en la TV y permite marcar **Borrar `.pkg` al terminar instalación (100%)**.
+2. **Cola secuencial de `.pkg` + progreso BGFT en vivo:**
+   - **Auto-instalar al terminar + Cola múltiple:** al subir varios `.pkg` juntos (por ejemplo Juego Base + Update + Fix + DLC), los ordena e instala de forma secuencial esperando a que cada uno termine, o usa el botón **Instalar PKGs** sobre archivos ya guardados en la PS4.
+   - Muestra el **progreso en tiempo real** tanto en la Web UI como en la TV y permite marcar **Borrar `.pkg` al terminar instalación (100%)**.
    - **`install` desde PC (cero doble copia):** sirve el `.pkg` por HTTP con soporte `Range` desde tu PC y ordena a la PS4 descargarlo e instalarlo directo sin copiarlo antes a `/data`.
-3. **Turbo `.tar` al vuelo:** carpetas y lotes de archivos pequeños se empaquetan en streaming `.tar` **sin compresión** dentro de una sola conexión.
+3. **Turbo `.tar` al vuelo + modo híbrido:** carpetas con archivos pequeños se empaquetan en streaming `.tar` **sin compresión**; carpetas que contienen archivos > 64 MB (como ISOs) se suben archivo por archivo en bloques reanudables manteniendo sus subcarpetas.
 4. **Web UI embebida (PC y Celular sin instalar apps):** abre `http://<IP-DE-TU-PS4>:8080` en Chrome, Edge o Safari (o escanea el QR en pantalla).
 5. **Modo GoldHEN FTP Turbo incluido:** subidas paralelas multi-hilo al FTP nativo de GoldHEN (puerto `2121`).
 

@@ -78,6 +78,8 @@ static const Glyph5x7 FONT_5X7[] = {
     {'_', {0x40, 0x40, 0x40, 0x40, 0x40}},
     {'(', {0x00, 0x1C, 0x22, 0x41, 0x00}},
     {')', {0x00, 0x41, 0x22, 0x1C, 0x00}},
+    {'[', {0x00, 0x7F, 0x41, 0x41, 0x00}},
+    {']', {0x00, 0x41, 0x41, 0x7F, 0x00}},
     {'%', {0x23, 0x13, 0x08, 0x64, 0x62}},
     {'!', {0x00, 0x00, 0x5F, 0x00, 0x00}},
     {'+', {0x08, 0x08, 0x3E, 0x08, 0x08}},
@@ -140,10 +142,12 @@ static void fill_rect(uint32_t *fb, int x, int y, int w, int h, uint32_t col) {
     }
 }
 
-static void draw_text(uint32_t *fb, int x, int y, int scale, const char *text, uint32_t col) {
+static void draw_text_clipped(uint32_t *fb, int x, int y, int scale, const char *text, uint32_t col, int max_x) {
     if (!text) return;
     int cx = x;
+    int limit = max_x - (6 * scale);
     for (size_t i = 0; text[i] != '\0'; i++) {
+        if (cx > limit) break;
         const uint8_t *cols = find_glyph(text[i]);
         for (int col_i = 0; col_i < 5; col_i++) {
             for (int row_i = 0; row_i < 7; row_i++) {
@@ -153,8 +157,11 @@ static void draw_text(uint32_t *fb, int x, int y, int scale, const char *text, u
             }
         }
         cx += 6 * scale;
-        if (cx > DISP_W - 40) break;
     }
+}
+
+static void draw_text(uint32_t *fb, int x, int y, int scale, const char *text, uint32_t col) {
+    draw_text_clipped(fb, x, y, scale, text, col, DISP_W - 40);
 }
 
 static void fmt_bytes_c(uint64_t b, char *out, size_t sz) {
@@ -327,7 +334,7 @@ void ps4_display_render(
     draw_text(fb, 100, 355, 3, line1, white);
     draw_text(fb, 100, 405, 3, line2, cyan);
     if (last_event && last_event[0]) {
-        draw_text(fb, 100, 465, 2, last_event, muted);
+        draw_text_clipped(fb, 100, 530, 2, last_event, muted, 1185);
     }
 
     draw_text(fb, 100, 595, 3, "PULSA CIRCULO O OPTIONS PARA SALIR", muted);
