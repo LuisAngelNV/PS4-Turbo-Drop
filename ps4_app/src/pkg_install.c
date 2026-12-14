@@ -39,21 +39,79 @@ typedef struct {
     unsigned int slot;
 } BgftDownloadParamEx;
 
+typedef struct {
+    uint32_t bits;
+    int32_t error_result;
+    uint32_t length;
+    uint32_t transferred;
+    uint32_t length_total;
+    uint32_t transferred_total;
+    uint32_t num_index;
+    uint32_t num_total;
+    uint32_t rest_sec;
+    uint32_t rest_sec_total;
+    int32_t preparing_percent;
+    int32_t local_copy_percent;
+} BgftTaskProgress;
+
 typedef int (*fn_app_inst_init)(void);
 typedef int (*fn_bgft_init)(BgftInitParams *params);
+typedef int (*fn_bgft_reg)(BgftDownloadParam *params, int *task_id);
 typedef int (*fn_bgft_reg_ex)(BgftDownloadParamEx *params, int *task_id);
 typedef int (*fn_bgft_start)(int task_id);
+typedef int (*fn_bgft_prog)(int task_id, BgftTaskProgress *prog);
 
 static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_bgft_ready = 0;
 static void *g_bgft_heap = NULL;
+static fn_bgft_reg g_fn_reg_http = NULL;
 static fn_bgft_reg_ex g_fn_reg_ex = NULL;
 static fn_bgft_start g_fn_start = NULL;
+static fn_bgft_prog g_fn_prog = NULL;
+
+static int load_sys_sprx(const char *name) {
+    char p1[128], p2[128], p3[128];
+    snprintf(p1, sizeof(p1), "%s", name);
+    snprintf(p2, sizeof(p2), "/common/lib/%s", name);
+    snprintf(p3, sizeof(p3), "/system/common/lib/%s", name);
+    const char *cands[3] = {p1, p2, p3};
+    for (int i = 0; i < 3; i++) {
+        int m = sceKernelLoadStartModule(cands[i], 0, NULL, 0, NULL, NULL);
+        if (m >= 0) return m;
+    }
+    return -1;
+}
+
+typedef struct {
+    int task_id;
+    char file_path[1024];
+} DeleteWatchArgs;
+
+static void *bgft_delete_watch_thread(void *arg) {
+    DeleteWatchArgs *wa = (DeleteWatchArgs *)arg;
+    if (!wa || !g_fn_prog) {
+        free(wa);
+        return NULL;
+    }
+    for (int i = 0; i < 7200; i++) { /* up to 2 hours */
+        sleep(1);
+        BgftTaskProgress p;
+        memset(&p, 0, sizeof(p));
+        if (g_fn_prog(wa->task_id, &p) != 0) break;
+        if (p.error_result != 0) break;
+        if (p.length > 0 && p.transferred >= p.length) {
+            unlink(wa->file_path);
+            break;
+        }
+    }
+    free(wa);
+    return NULL;
+}
 
 static int ensure_bgft_initialized(char *err_out, size_t err_sz) {
     if (g_bgft_ready) return 0;
 
-    int app_mod = sceKernelLoadStartModule("/system/common/lib/libSceAppInstUtil.sprx", 0, NULL, 0, NULL, NULL);
+    int app_mod = load_sys_sprx("libSceAppInstUtil.sprx");
     if (app_mod < 0) {
         snprintf(err_out, err_sz, "No se pudo cargar libSceAppInstUtil.sprx (0x%08x)", (unsigned int)app_mod);
         return -1;
@@ -66,31 +124,34 @@ static int ensure_bgft_initialized(char *err_out, size_t err_sz) {
     }
     int rc = fn_app_init();
     if (rc < 0 && (unsigned int)rc != 0x80020001U) {
-        /* Proceed even if already initialized; only report unexpected errors */
         if ((unsigned int)rc == 0x80B2116FU) {
             snprintf(err_out, err_sz, "Sin permisos AppInstUtil (0x%08x)", (unsigned int)rc);
             return -1;
         }
     }
 
-    int bgft_mod = sceKernelLoadStartModule("/system/common/lib/libSceBgft.sprx", 0, NULL, 0, NULL, NULL);
+    int bgft_mod = load_sys_sprx("libSceBgft.sprx");
     if (bgft_mod < 0) {
         snprintf(err_out, err_sz, "No se pudo cargar libSceBgft.sprx (0x%08x)", (unsigned int)bgft_mod);
         return -1;
     }
 
     fn_bgft_init fn_init = NULL;
-    if (sceKernelDlsym(bgft_mod, "sceBgftServiceIntInit", (void **)&fn_init) < 0 || !fn_init) {
-        sceKernelDlsym(bgft_mod, "sceBgftServiceInit", (void **)&fn_init);
+    if (sceKernelDlsym(bgft_mod, "sceBgftServiceInit", (void **)&fn_init) < 0 || !fn_init) {
+        sceKernelDlsym(bgft_mod, "sceBgftServiceIntInit", (void **)&fn_init);
     }
     if (!fn_init) {
-        snprintf(err_out, err_sz, "No se encontro sceBgftServiceIntInit");
+        snprintf(err_out, err_sz, "No se encontro sceBgftServiceInit");
         return -1;
     }
 
     if (sceKernelDlsym(bgft_mod, "sceBgftServiceIntDownloadRegisterTaskByStorageEx", (void **)&g_fn_reg_ex) < 0 || !g_fn_reg_ex) {
         snprintf(err_out, err_sz, "No se encontro sceBgftServiceIntDownloadRegisterTaskByStorageEx");
         return -1;
+    }
+
+    if (sceKernelDlsym(bgft_mod, "sceBgftServiceIntDownloadRegisterTask", (void **)&g_fn_reg_http) < 0 || !g_fn_reg_http) {
+        sceKernelDlsym(bgft_mod, "sceBgftDownloadRegisterTask", (void **)&g_fn_reg_http);
     }
 
     if (sceKernelDlsym(bgft_mod, "sceBgftServiceDownloadStartTask", (void **)&g_fn_start) < 0 || !g_fn_start) {
@@ -101,8 +162,12 @@ static int ensure_bgft_initialized(char *err_out, size_t err_sz) {
         return -1;
     }
 
+    if (sceKernelDlsym(bgft_mod, "sceBgftServiceDownloadGetProgress", (void **)&g_fn_prog) < 0 || !g_fn_prog) {
+        sceKernelDlsym(bgft_mod, "sceBgftServiceIntDownloadGetProgress", (void **)&g_fn_prog);
+    }
+
     if (!g_bgft_heap) {
-        g_bgft_heap = malloc(0x100000);
+        g_bgft_heap = calloc(1, 0x100000);
         if (!g_bgft_heap) {
             snprintf(err_out, err_sz, "Sin memoria para heap BGFT");
             return -1;
@@ -113,9 +178,8 @@ static int ensure_bgft_initialized(char *err_out, size_t err_sz) {
     ip.heap = g_bgft_heap;
     ip.heapSize = 0x100000;
     rc = fn_init(&ip);
-    /* 0x80990001 typically means already initialized */
     if (rc < 0 && (unsigned int)rc != 0x80990001U) {
-        snprintf(err_out, err_sz, "sceBgftServiceIntInit fallo (0x%08x)", (unsigned int)rc);
+        snprintf(err_out, err_sz, "sceBgftServiceInit fallo (0x%08x)", (unsigned int)rc);
         return -1;
     }
 
@@ -211,40 +275,81 @@ int ps4_install_pkg(
     }
 
     int user_id = 0;
-    {
-        int usvc_mod = sceKernelLoadStartModule("/system/common/lib/libSceUserService.sprx", 0, NULL, 0, NULL, NULL);
+    if (!is_local) {
+        int usvc_mod = load_sys_sprx("libSceUserService.sprx");
         if (usvc_mod >= 0) {
             typedef int (*fn_get_user_t)(int *);
             fn_get_user_t fn_get_user = NULL;
-            if (sceKernelDlsym(usvc_mod, "sceUserServiceGetInitialUser", (void **)&fn_get_user) == 0 && fn_get_user) {
+            if (sceKernelDlsym(usvc_mod, "sceUserServiceGetForegroundUser", (void **)&fn_get_user) == 0 && fn_get_user) {
+                fn_get_user(&user_id);
+            } else if (sceKernelDlsym(usvc_mod, "sceUserServiceGetInitialUser", (void **)&fn_get_user) == 0 && fn_get_user) {
                 fn_get_user(&user_id);
             }
         }
     }
 
+    char bgft_url[1536];
+    if (is_local && strncmp(target_url_or_path, "/data/", 6) == 0) {
+        snprintf(bgft_url, sizeof(bgft_url), "/user%s", target_url_or_path);
+    } else {
+        snprintf(bgft_url, sizeof(bgft_url), "%s", target_url_or_path);
+    }
+
+    const char *icon_p = "";
+    if (access("/update/fakepic.png", F_OK) == 0) {
+        icon_p = "/update/fakepic.png";
+    }
+
     BgftDownloadParamEx pex;
     memset(&pex, 0, sizeof(pex));
-    pex.param.user_id = user_id;
-    pex.param.entitlement_type = 5;
-    pex.param.id = content_id;
-    pex.param.content_url = target_url_or_path;
-    pex.param.content_ex_url = "";
-    pex.param.content_name = title;
-    pex.param.icon_path = "";
-    pex.param.sku_id = "";
-    pex.param.option = (is_local && delete_after) ? 1 : 0;
-    pex.param.playgo_scenario_id = "";
-    pex.param.release_date = "";
-    pex.param.package_type = "PS4GD";
-    pex.param.package_sub_type = "";
-    pex.param.package_size = pkg_size;
-    pex.slot = 0;
-
     int task_id = -1;
-    int rc = g_fn_reg_ex(&pex, &task_id);
+    int rc = -1;
+
+    if (is_local) {
+        /* Exact Itemzflow parameters for installing local storage .pkg files */
+        pex.param.entitlement_type = 5;
+        pex.param.id = "";
+        pex.param.content_url = bgft_url;
+        pex.param.content_name = title;
+        pex.param.icon_path = icon_p;
+        pex.param.playgo_scenario_id = "0";
+        pex.param.option = 0x10000; /* ORBIS_BGFT_TASK_OPT_DISABLE_CDN_QUERY_PARAM */
+        pex.slot = 0;
+        rc = g_fn_reg_ex(&pex, &task_id);
+    } else {
+        /* Direct HTTP/HTTPS remote PKG streaming */
+        pex.param.user_id = user_id;
+        pex.param.entitlement_type = 5;
+        pex.param.id = content_id;
+        pex.param.content_url = bgft_url;
+        pex.param.content_ex_url = "";
+        pex.param.content_name = title;
+        pex.param.icon_path = "";
+        pex.param.sku_id = "";
+        pex.param.option = 0x10000; /* ORBIS_BGFT_TASK_OPT_DISABLE_CDN_QUERY_PARAM */
+        pex.param.playgo_scenario_id = "0";
+        pex.param.release_date = "";
+        pex.param.package_type = "PS4GD";
+        pex.param.package_sub_type = "";
+        pex.param.package_size = pkg_size;
+        pex.slot = 0;
+        if (g_fn_reg_http) {
+            rc = g_fn_reg_http(&pex.param, &task_id);
+        } else {
+            rc = g_fn_reg_ex(&pex, &task_id);
+        }
+    }
+
     if (rc < 0) {
+        unsigned int urc = (unsigned int)rc;
         if (err_out) {
-            snprintf(err_out, err_sz, "RegisterTask fallo (0x%08x) cid=%s", (unsigned int)rc, content_id);
+            if (urc == 0x80990086U) {
+                snprintf(err_out, err_sz, "Ya hay una tarea activa para este PKG en Descargas/Notificaciones (0x%08x)", urc);
+            } else if (urc == 0x80990088U || urc == 0x80990015U) {
+                snprintf(err_out, err_sz, "Este juego/aplicacion ya esta instalado en PS4 (0x%08x)", urc);
+            } else {
+                snprintf(err_out, err_sz, "RegisterTask fallo (0x%08x) cid=%s", urc, content_id);
+            }
         }
         pthread_mutex_unlock(&g_bgft_lock);
         return -1;
@@ -255,6 +360,22 @@ int ps4_install_pkg(
     if (rc < 0) {
         if (err_out) snprintf(err_out, err_sz, "StartTask fallo (0x%08x)", (unsigned int)rc);
         return -1;
+    }
+
+    if (is_local && delete_after && g_fn_prog && pkg_size > 0 && pkg_size < 0xFFFFFFFFULL) {
+        DeleteWatchArgs *wa = (DeleteWatchArgs *)malloc(sizeof(DeleteWatchArgs));
+        if (wa) {
+            wa->task_id = task_id;
+            snprintf(wa->file_path, sizeof(wa->file_path), "%s", target_url_or_path);
+            pthread_t th;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (pthread_create(&th, &attr, bgft_delete_watch_thread, wa) != 0) {
+                free(wa);
+            }
+            pthread_attr_destroy(&attr);
+        }
     }
 
     if (out_task_id) *out_task_id = task_id;

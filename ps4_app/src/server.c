@@ -625,7 +625,7 @@ static void handle_upload(
     char install_err[256] = {0};
     if (completed && autoinstall && ends_with_ci(fname, ".pkg")) {
         install_attempted = 1;
-        if (ps4_install_pkg(final_path, NULL, fname, 0, 1, &task_id, install_err, sizeof(install_err)) == 0) {
+        if (ps4_install_pkg(final_path, NULL, fname, 0, 0, &task_id, install_err, sizeof(install_err)) == 0) {
             install_ok = 1;
         }
     }
