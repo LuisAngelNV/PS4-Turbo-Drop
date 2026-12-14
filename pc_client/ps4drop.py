@@ -271,6 +271,23 @@ def extract_tar_stream(stream, dest_dir: Path, content_length: int) -> Tuple[int
 
 
 def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
+    install_tasks: Dict[int, Dict] = {}
+    install_lock = threading.Lock()
+    next_task_id = [1]
+
+    def register_mock_task(local_path: Optional[Path], size_val: int, delete_after: bool) -> int:
+        with install_lock:
+            tid = next_task_id[0]
+            next_task_id[0] += 1
+            install_tasks[tid] = {
+                "path": local_path,
+                "size": size_val,
+                "delete_after": delete_after,
+                "polls": 0,
+                "deleted": False,
+            }
+            return tid
+
     class TurboDropHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -304,7 +321,7 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
             if route == "/api/status":
                 self._send_json(200, {
                     "app": "PS4 TurboDrop (Mock)",
-                    "version": "1.1.0",
+                    "version": "1.2.0",
                     "ip": _local_ip(),
                     "port": port,
                     "sandbox_escaped": True,
@@ -362,6 +379,77 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                     })
                 except Exception as exc:
                     self._send_json(400, {"error": str(exc)})
+                return
+
+            if route == "/api/install-status":
+                tid_str = qs.get("task_id", [""])[0]
+                if not tid_str:
+                    self._send_json(400, {"error": "Falta task_id"})
+                    return
+                try:
+                    tid = int(tid_str)
+                except ValueError:
+                    self._send_json(400, {"error": "task_id invalido"})
+                    return
+                with install_lock:
+                    info = install_tasks.get(tid)
+                    if not info:
+                        self._send_json(200, {
+                            "ok": True,
+                            "task_id": tid,
+                            "active": False,
+                            "completed": True,
+                            "failed": False,
+                            "deleted": False,
+                            "percent": 100,
+                            "preparing_pct": 100,
+                            "copy_pct": 100,
+                            "error_code": 0,
+                            "transferred": 0,
+                            "total": 0,
+                            "error": "",
+                        })
+                        return
+                    info["polls"] += 1
+                    sz = info["size"]
+                    if info["polls"] == 1:
+                        self._send_json(200, {
+                            "ok": True,
+                            "task_id": tid,
+                            "active": True,
+                            "completed": False,
+                            "failed": False,
+                            "deleted": False,
+                            "percent": 50,
+                            "preparing_pct": 100,
+                            "copy_pct": 50,
+                            "error_code": 0,
+                            "transferred": sz // 2,
+                            "total": sz,
+                            "error": "",
+                        })
+                    else:
+                        if info["delete_after"] and info["path"] is not None and not info["deleted"]:
+                            try:
+                                info["path"].unlink(missing_ok=True)
+                                info["deleted"] = True
+                            except OSError:
+                                pass
+                        self._send_json(200, {
+                            "ok": True,
+                            "task_id": tid,
+                            "active": False,
+                            "completed": True,
+                            "failed": False,
+                            "deleted": info["deleted"],
+                            "percent": 100,
+                            "preparing_pct": 100,
+                            "copy_pct": 100,
+                            "error_code": 0,
+                            "transferred": sz,
+                            "total": sz,
+                            "error": "",
+                        })
                 return
 
             if route == "/api/checksum":
@@ -462,20 +550,26 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
 
             if route == "/api/install-pkg":
                 target_val = qs.get("target", [""])[0]
+                del_after = qs.get("delete_after", ["0"])[0] in ("1", "true")
                 if not target_val:
                     self._send_json(400, {"error": "Falta parametro target"})
                     return
+                local_pkg: Optional[Path] = None
+                pkg_sz = 0
                 if target_val.startswith("/"):
                     try:
                         local_pkg = fs.resolve(target_val)
-                        read_pkg_header(local_pkg)
+                        _, pkg_sz = read_pkg_header(local_pkg)
                     except Exception as exc:
                         self._send_json(500, {"error": str(exc)})
                         return
                 elif not (target_val.startswith("http://") or target_val.startswith("https://")):
                     self._send_json(400, {"error": "Ruta o URL invalida"})
                     return
-                self._send_json(200, {"ok": True, "task_id": 1})
+                else:
+                    pkg_sz = int(qs.get("size", ["0"])[0] or 0)
+                tid = register_mock_task(local_pkg, pkg_sz, del_after)
+                self._send_json(200, {"ok": True, "task_id": tid})
                 return
 
             if route == "/api/upload":
@@ -485,6 +579,7 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                 total = int(qs.get("total", ["0"])[0])
                 expected_sha = qs.get("sha256", [""])[0].strip().lower()
                 autoinstall = qs.get("autoinstall", ["0"])[0] in ("1", "true")
+                del_after = qs.get("delete_after", ["0"])[0] in ("1", "true")
                 if not name or name in (".", ".."):
                     self._send_json(400, {"error": "Nombre de archivo inválido"})
                     return
@@ -538,9 +633,9 @@ def make_mock_handler(fs: MockPS4Filesystem, web_html: bytes, port: int):
                     if completed and autoinstall and name.lower().endswith(".pkg"):
                         install_attempted = True
                         try:
-                            read_pkg_header(final_p)
+                            _, pkg_sz = read_pkg_header(final_p)
                             install_ok = True
-                            task_id = 1
+                            task_id = register_mock_task(final_p, pkg_sz, del_after)
                         except Exception as exc:
                             install_err = str(exc)
 

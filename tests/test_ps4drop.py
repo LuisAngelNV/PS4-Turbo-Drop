@@ -168,6 +168,29 @@ class BaseProtocolTests:
             self.assertEqual(st_i, 200)
             self.assertTrue(res_i["ok"])
 
+            # Verify live /api/install-status polling + optional delete_after on local PKG
+            q_loc = urllib.parse.urlencode({
+                "target": "/data/pkg/demo_homebrew.pkg",
+                "delete_after": "1",
+            })
+            st_l, res_l = http_json(self.host, self.port, "POST", f"/api/install-pkg?{q_loc}")
+            self.assertEqual(st_l, 200)
+            self.assertTrue(res_l["ok"])
+            tid = res_l["task_id"]
+
+            st_p1, res_p1 = http_json(self.host, self.port, "GET", f"/api/install-status?task_id={tid}")
+            self.assertEqual(st_p1, 200)
+            self.assertEqual(res_p1["percent"], 50)
+            self.assertTrue(res_p1["active"])
+            self.assertFalse(res_p1["completed"])
+
+            st_p2, res_p2 = http_json(self.host, self.port, "GET", f"/api/install-status?task_id={tid}")
+            self.assertEqual(st_p2, 200)
+            self.assertEqual(res_p2["percent"], 100)
+            self.assertTrue(res_p2["completed"])
+            self.assertTrue(res_p2["deleted"])
+            self.assertFalse((self.sim_root / "data" / "pkg" / "demo_homebrew.pkg").exists())
+
     def test_tar_folder_upload_and_download(self):
         with tempfile.TemporaryDirectory() as td:
             src_dir = Path(td) / "my_roms"

@@ -244,6 +244,10 @@
             Auto-instalar <code>.pkg</code> en PS4 al terminar subida
           </label>
           <label>
+            <input type="checkbox" id="deleteAfterChk" />
+            Borrar <code>.pkg</code> al terminar instalación (100%)
+          </label>
+          <label>
             <input type="checkbox" id="autoTarChk" checked />
             Turbo <code>.tar</code> automático si subo más de 3 archivos
           </label>
@@ -263,6 +267,14 @@
           <span id="progressStats">0% · 0.0 MB/s</span>
         </div>
         <div class="bar-bg"><div class="bar-fill" id="progressBar"></div></div>
+      </div>
+
+      <div class="progress-box" id="installProgressBox">
+        <div class="progress-top">
+          <strong id="installLabel">Instalando PKG en PS4...</strong>
+          <span id="installStats">0%</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" id="installBar" style="background: linear-gradient(90deg, var(--ok), var(--accent-2));"></div></div>
       </div>
     </section>
 
@@ -417,18 +429,80 @@
       await loadList();
     }
 
-    async function installPkgTarget(target, deleteAfter = false) {
+    let activeInstallTimer = null;
+
+    function setInstallProgress(visible, label, pct, statsText) {
+      const box = $('installProgressBox');
+      box.classList.toggle('visible', visible);
+      if (!visible) return;
+      $('installLabel').textContent = label;
+      $('installStats').textContent = statsText || `${pct}%`;
+      $('installBar').style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    }
+
+    function trackInstallProgress(taskId, nameLabel) {
+      if (activeInstallTimer) {
+        clearTimeout(activeInstallTimer);
+        activeInstallTimer = null;
+      }
+      const shortName = (nameLabel || `task #${taskId}`).split('/').pop();
+      setInstallProgress(true, `Instalando en PS4: ${shortName} (task=${taskId})`, 0, 'Iniciando BGFT...');
+
+      const poll = async () => {
+        try {
+          const res = await fetch(`/api/install-status?task_id=${encodeURIComponent(taskId)}`);
+          const st = await res.json();
+          if (!res.ok) throw new Error(st.error || 'Error consultando instalación');
+
+          if (st.failed) {
+            setInstallProgress(true, `Error instalando ${shortName}`, st.percent || 0, st.error || 'Error BGFT');
+            log(`Error instalando ${shortName} (task=${taskId}): ${st.error || 'desconocido'}`);
+            alert(`Error instalando en PS4: ${st.error || 'falló BGFT'}`);
+            activeInstallTimer = null;
+            return;
+          }
+
+          const sizeTxt = st.total > 0 ? ` · ${fmtBytes(st.transferred)} / ${fmtBytes(st.total)}` : '';
+          if (st.completed) {
+            const delTxt = st.deleted ? ' · .pkg borrado' : '';
+            setInstallProgress(true, `Instalado en PS4: ${shortName}`, 100, `100%${sizeTxt}${delTxt}`);
+            log(`Instalación completada en PS4 (${shortName}, task=${taskId})${st.deleted ? ' — archivo .pkg eliminado' : ''}`);
+            await loadList();
+            await loadStatus();
+            activeInstallTimer = null;
+            return;
+          }
+
+          const prepTxt = (st.preparing_pct > 0 && st.preparing_pct < 100) ? `Preparando ${st.preparing_pct}% · ` : '';
+          setInstallProgress(
+            true,
+            `Instalando en PS4: ${shortName} (task=${taskId})`,
+            st.percent || 0,
+            `${prepTxt}${st.percent || 0}%${sizeTxt}`
+          );
+          activeInstallTimer = setTimeout(poll, 1200);
+        } catch (err) {
+          log(`Aviso monitor instalación (task=${taskId}): ${err.message}`);
+          activeInstallTimer = null;
+        }
+      };
+
+      activeInstallTimer = setTimeout(poll, 800);
+    }
+
+    async function installPkgTarget(target, deleteAfter = null) {
       try {
-        log(`Iniciando instalación PKG: ${target}`);
+        const delFlag = deleteAfter === null ? $('deleteAfterChk').checked : Boolean(deleteAfter);
+        log(`Iniciando instalación PKG: ${target}${delFlag ? ' (se borrará al 100%)' : ''}`);
         const q = new URLSearchParams({
           target,
-          delete_after: deleteAfter ? '1' : '0',
+          delete_after: delFlag ? '1' : '0',
         });
         const res = await fetch('/api/install-pkg?' + q.toString(), { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Error instalando PKG');
-        log(`Instalación iniciada en PS4 (task_id=${data.task_id}). Revisa tus notificaciones en la consola.`);
-        alert(`Instalación iniciada en PS4 (task_id=${data.task_id}).`);
+        log(`Instalación iniciada en PS4 (task_id=${data.task_id}). Siguiendo progreso en vivo...`);
+        trackInstallProgress(data.task_id, target);
       } catch (err) {
         log('Error instalando PKG: ' + err.message);
         alert('Error instalando PKG: ' + err.message);
@@ -524,7 +598,7 @@
             const instBtn = document.createElement('button');
             instBtn.className = 'btn ok sm';
             instBtn.textContent = 'Instalar PKG';
-            instBtn.onclick = () => installPkgTarget(full, false);
+            instBtn.onclick = () => installPkgTarget(full, null);
             actWrap.appendChild(instBtn);
           }
 
@@ -712,6 +786,7 @@
       const fname = file.name;
       const total = file.size;
       const autoinstall = $('autoInstallChk').checked && fname.toLowerCase().endsWith('.pkg');
+      const deleteAfter = autoinstall && $('deleteAfterChk').checked;
 
       let offset = 0;
       const stRes = await fetch(`/api/upload-status?path=${encodeURIComponent(destDir)}&name=${encodeURIComponent(fname)}`);
@@ -749,6 +824,7 @@
           offset: String(offset),
           total: String(total),
           autoinstall: autoinstall ? '1' : '0',
+          delete_after: deleteAfter ? '1' : '0',
         });
 
         let attempt = 0;
@@ -804,6 +880,9 @@
       if (lastRes.install_attempted) {
         if (lastRes.install_ok) {
           log(`Auto-instalación PKG iniciada en PS4 (task_id=${lastRes.task_id})`);
+          if (lastRes.task_id >= 0) {
+            trackInstallProgress(lastRes.task_id, fname);
+          }
         } else {
           log(`Aviso auto-instalación PKG: ${lastRes.install_error || 'no disponible'}`);
         }
@@ -889,7 +968,7 @@
     $('installUrlBtn').onclick = () => {
       const url = $('pkgUrlInput').value.trim();
       if (!url) return alert('Pega una URL http://... hacia el archivo .pkg');
-      installPkgTarget(url, false);
+      installPkgTarget(url, null);
     };
     $('downloadDirBtn').onclick = () => {
       window.location.href = '/api/download-tar?path=' + encodeURIComponent(state.currentPath);

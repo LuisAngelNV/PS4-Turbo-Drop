@@ -192,6 +192,7 @@ int main(int argc, char *argv[]) {
     }
 
     int running = 1;
+    int poll_tick = 0;
     uint32_t prev_buttons = 0;
     while (running && !g_quit_requested) {
         if (pad_handle >= 0 && fn_pad_read) {
@@ -210,6 +211,9 @@ int main(int argc, char *argv[]) {
                     ps4_display_notify(sandbox_escaped ? "Acceso /data activado!" : "No se pudo escapar del sandbox");
                 }
             }
+        }
+        if ((++poll_tick % 10) == 0) {
+            turbo_server_poll_install(&g_server);
         }
         if (display_ok) {
             uint64_t rx = 0, tx = 0;

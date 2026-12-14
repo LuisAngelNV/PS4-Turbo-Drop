@@ -37,6 +37,18 @@ static double now_sec(void) {
     return (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
 }
 
+static void set_active_install(TurboServer *srv, int task_id, const char *name) {
+    pthread_mutex_lock(&srv->stats_lock);
+    srv->active_install_task_id = task_id;
+    if (name && name[0]) {
+        snprintf(srv->active_install_name, sizeof(srv->active_install_name), "%s", name);
+    } else {
+        snprintf(srv->active_install_name, sizeof(srv->active_install_name), "PKG");
+    }
+    snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (0%%)", srv->active_install_name);
+    pthread_mutex_unlock(&srv->stats_lock);
+}
+
 static void record_transfer(TurboServer *srv, uint64_t rx_add, uint64_t tx_add, double mbps, const char *msg) {
     pthread_mutex_lock(&srv->stats_lock);
     srv->total_rx_bytes += rx_add;
@@ -253,7 +265,7 @@ static void handle_status(TurboServer *srv, int fd) {
     char buf[2048];
     int pos = snprintf(
         buf, sizeof(buf),
-        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.1.1\",\"ip\":\"%s\",\"port\":%d,"
+        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.2.0\",\"ip\":\"%s\",\"port\":%d,"
         "\"sandbox_escaped\":%s,\"default_root\":\"/data\",\"storages\":[",
         srv->ip_str, srv->port, srv->sandbox_escaped ? "true" : "false"
     );
@@ -442,10 +454,11 @@ static void handle_upload(
         return;
     }
 
-    char offset_str[64] = {0}, total_str[64] = {0}, expected_sha[80] = {0}, auto_str[16] = {0};
+    char offset_str[64] = {0}, total_str[64] = {0}, expected_sha[80] = {0}, auto_str[16] = {0}, del_str[16] = {0};
     uint64_t offset = 0;
     uint64_t total = 0;
     int autoinstall = 0;
+    int delete_after = 0;
     if (get_query_param(query, "offset", offset_str, sizeof(offset_str)) == 0) {
         offset = strtoull(offset_str, NULL, 10);
     }
@@ -455,6 +468,9 @@ static void handle_upload(
     get_query_param(query, "sha256", expected_sha, sizeof(expected_sha));
     if (get_query_param(query, "autoinstall", auto_str, sizeof(auto_str)) == 0) {
         autoinstall = (strcmp(auto_str, "1") == 0 || strcasecmp(auto_str, "true") == 0);
+    }
+    if (get_query_param(query, "delete_after", del_str, sizeof(del_str)) == 0) {
+        delete_after = (strcmp(del_str, "1") == 0 || strcasecmp(del_str, "true") == 0);
     }
 
     char real_dir[1024];
@@ -625,7 +641,7 @@ static void handle_upload(
     char install_err[256] = {0};
     if (completed && autoinstall && ends_with_ci(fname, ".pkg")) {
         install_attempted = 1;
-        if (ps4_install_pkg(final_path, NULL, fname, 0, 0, &task_id, install_err, sizeof(install_err)) == 0) {
+        if (ps4_install_pkg(final_path, NULL, fname, 0, delete_after, &task_id, install_err, sizeof(install_err)) == 0) {
             install_ok = 1;
         }
     }
@@ -637,6 +653,9 @@ static void handle_upload(
     char evt[128];
     snprintf(evt, sizeof(evt), "RX %s (%.1f MB/s)", fname, mbps);
     record_transfer(srv, written, 0, mbps, evt);
+    if (install_ok && task_id >= 0) {
+        set_active_install(srv, task_id, fname);
+    }
 
     char esc_ierr[320];
     fs_json_escape(install_err, esc_ierr, sizeof(esc_ierr));
@@ -928,12 +947,69 @@ static void handle_install_pkg(TurboServer *srv, int fd, const char *query) {
         return;
     }
 
-    char evt[128];
-    snprintf(evt, sizeof(evt), "PKG Install task=%d", task_id);
-    record_transfer(srv, 0, 0, 0.0, evt);
+    const char *disp_name = title[0] ? title : strrchr(resolved, '/');
+    if (disp_name && disp_name[0] == '/') disp_name++;
+    set_active_install(srv, task_id, (disp_name && disp_name[0]) ? disp_name : "PKG");
 
     char resp[256];
     snprintf(resp, sizeof(resp), "{\"ok\":true,\"task_id\":%d}", task_id);
+    send_json_response(fd, 200, "OK", resp);
+}
+
+static void handle_install_status(TurboServer *srv, int fd, const char *query) {
+    char id_str[32] = {0};
+    if (get_query_param(query, "task_id", id_str, sizeof(id_str)) != 0 || id_str[0] == '\0') {
+        send_json_error(fd, 400, "Bad Request", "Falta task_id");
+        return;
+    }
+    int task_id = atoi(id_str);
+    if (task_id < 0) {
+        send_json_error(fd, 400, "Bad Request", "task_id invalido");
+        return;
+    }
+
+    Ps4InstallProgress p;
+    if (ps4_get_install_progress(task_id, &p) != 0) {
+        send_json_error(fd, 500, "Internal Server Error", p.error_msg[0] ? p.error_msg : "Error consultando BGFT");
+        return;
+    }
+
+    pthread_mutex_lock(&srv->stats_lock);
+    if (srv->active_install_task_id == task_id) {
+        if (p.completed) {
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALADO: %s", srv->active_install_name);
+            srv->active_install_task_id = -1;
+        } else if (p.failed) {
+            snprintf(srv->last_event, sizeof(srv->last_event), "ERROR INSTALL (0X%08X)", p.error_code);
+            srv->active_install_task_id = -1;
+        } else {
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (%d%%)", srv->active_install_name, p.percent);
+        }
+    }
+    pthread_mutex_unlock(&srv->stats_lock);
+
+    char esc_err[256];
+    fs_json_escape(p.error_msg, esc_err, sizeof(esc_err));
+
+    char resp[768];
+    snprintf(
+        resp, sizeof(resp),
+        "{\"ok\":true,\"task_id\":%d,\"active\":%s,\"completed\":%s,\"failed\":%s,\"deleted\":%s,"
+        "\"percent\":%d,\"preparing_pct\":%d,\"copy_pct\":%d,\"error_code\":%u,"
+        "\"transferred\":%llu,\"total\":%llu,\"error\":\"%s\"}",
+        p.task_id,
+        p.active ? "true" : "false",
+        p.completed ? "true" : "false",
+        p.failed ? "true" : "false",
+        p.deleted ? "true" : "false",
+        p.percent,
+        p.preparing_pct,
+        p.copy_pct,
+        (unsigned int)p.error_code,
+        (unsigned long long)p.transferred,
+        (unsigned long long)p.total,
+        esc_err
+    );
     send_json_response(fd, 200, "OK", resp);
 }
 
@@ -1066,6 +1142,8 @@ static void *client_worker(void *arg) {
             handle_list(srv, fd, query);
         } else if (strcmp(route, "/api/upload-status") == 0) {
             handle_upload_status(srv, fd, query);
+        } else if (strcmp(route, "/api/install-status") == 0) {
+            handle_install_status(srv, fd, query);
         } else if (strcmp(route, "/api/checksum") == 0) {
             handle_checksum(srv, fd, query);
         } else if (strcmp(route, "/api/download") == 0) {
@@ -1108,6 +1186,7 @@ void turbo_server_init(TurboServer *srv, int port, const char *root_prefix, cons
     memset(srv, 0, sizeof(*srv));
     srv->port = port;
     srv->listen_fd = -1;
+    srv->active_install_task_id = -1;
     srv->sandbox_escaped = sandbox_escaped;
     if (root_prefix) snprintf(srv->root_prefix, sizeof(srv->root_prefix), "%s", root_prefix);
     if (ip_str) snprintf(srv->ip_str, sizeof(srv->ip_str), "%s", ip_str);
@@ -1202,5 +1281,34 @@ void turbo_server_get_stats(TurboServer *srv, uint64_t *rx, uint64_t *tx, double
     if (tx) *tx = srv->total_tx_bytes;
     if (mbps) *mbps = srv->last_mbps;
     if (event_out && event_sz > 0) snprintf(event_out, event_sz, "%s", srv->last_event);
+    pthread_mutex_unlock(&srv->stats_lock);
+}
+
+void turbo_server_poll_install(TurboServer *srv) {
+    int tid = -1;
+    char name[64] = {0};
+
+    pthread_mutex_lock(&srv->stats_lock);
+    tid = srv->active_install_task_id;
+    snprintf(name, sizeof(name), "%s", srv->active_install_name);
+    pthread_mutex_unlock(&srv->stats_lock);
+
+    if (tid < 0) return;
+
+    Ps4InstallProgress p;
+    if (ps4_get_install_progress(tid, &p) != 0) return;
+
+    pthread_mutex_lock(&srv->stats_lock);
+    if (srv->active_install_task_id == tid) {
+        if (p.completed) {
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALADO: %s", name);
+            srv->active_install_task_id = -1;
+        } else if (p.failed) {
+            snprintf(srv->last_event, sizeof(srv->last_event), "ERROR INSTALL (0X%08X)", p.error_code);
+            srv->active_install_task_id = -1;
+        } else {
+            snprintf(srv->last_event, sizeof(srv->last_event), "INSTALANDO %s (%d%%)", name, p.percent);
+        }
+    }
     pthread_mutex_unlock(&srv->stats_lock);
 }

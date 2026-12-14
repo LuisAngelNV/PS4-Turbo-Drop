@@ -9,6 +9,50 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+typedef struct {
+    int used;
+    int task_id;
+    int is_local;
+    int delete_after;
+    int last_pct;
+    int completed;
+    int failed;
+    int deleted;
+    uint32_t error_code;
+    uint64_t pkg_size;
+    int mock_polls;
+    char path[1024];
+} TrackedInstall;
+
+#define MAX_TRACKED_INSTALLS 8
+static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
+static TrackedInstall g_tasks[MAX_TRACKED_INSTALLS];
+static int g_task_cursor = 0;
+
+static TrackedInstall *find_tracked_locked(int task_id) {
+    for (int i = 0; i < MAX_TRACKED_INSTALLS; i++) {
+        if (g_tasks[i].used && g_tasks[i].task_id == task_id) {
+            return &g_tasks[i];
+        }
+    }
+    return NULL;
+}
+
+static void record_tracked_locked(int task_id, const char *path, int is_local, int delete_after, uint64_t pkg_size) {
+    TrackedInstall *slot = find_tracked_locked(task_id);
+    if (!slot) {
+        slot = &g_tasks[g_task_cursor];
+        g_task_cursor = (g_task_cursor + 1) % MAX_TRACKED_INSTALLS;
+    }
+    memset(slot, 0, sizeof(*slot));
+    slot->used = 1;
+    slot->task_id = task_id;
+    slot->is_local = is_local;
+    slot->delete_after = delete_after;
+    slot->pkg_size = pkg_size;
+    if (path) snprintf(slot->path, sizeof(slot->path), "%s", path);
+}
+
 #ifdef __ORBIS__
 #include <orbis/libkernel.h>
 
@@ -61,7 +105,6 @@ typedef int (*fn_bgft_reg_ex)(BgftDownloadParamEx *params, int *task_id);
 typedef int (*fn_bgft_start)(int task_id);
 typedef int (*fn_bgft_prog)(int task_id, BgftTaskProgress *prog);
 
-static pthread_mutex_t g_bgft_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_bgft_ready = 0;
 static void *g_bgft_heap = NULL;
 static fn_bgft_reg g_fn_reg_http = NULL;
@@ -89,20 +132,12 @@ typedef struct {
 
 static void *bgft_delete_watch_thread(void *arg) {
     DeleteWatchArgs *wa = (DeleteWatchArgs *)arg;
-    if (!wa || !g_fn_prog) {
-        free(wa);
-        return NULL;
-    }
+    if (!wa) return NULL;
     for (int i = 0; i < 7200; i++) { /* up to 2 hours */
         sleep(1);
-        BgftTaskProgress p;
-        memset(&p, 0, sizeof(p));
-        if (g_fn_prog(wa->task_id, &p) != 0) break;
-        if (p.error_result != 0) break;
-        if (p.length > 0 && p.transferred >= p.length) {
-            unlink(wa->file_path);
-            break;
-        }
+        Ps4InstallProgress prog;
+        if (ps4_get_install_progress(wa->task_id, &prog) != 0) break;
+        if (prog.completed || prog.failed) break;
     }
     free(wa);
     return NULL;
@@ -356,13 +391,15 @@ int ps4_install_pkg(
     }
 
     rc = g_fn_start(task_id);
-    pthread_mutex_unlock(&g_bgft_lock);
     if (rc < 0) {
+        pthread_mutex_unlock(&g_bgft_lock);
         if (err_out) snprintf(err_out, err_sz, "StartTask fallo (0x%08x)", (unsigned int)rc);
         return -1;
     }
+    record_tracked_locked(task_id, target_url_or_path, is_local, delete_after, pkg_size);
+    pthread_mutex_unlock(&g_bgft_lock);
 
-    if (is_local && delete_after && g_fn_prog && pkg_size > 0 && pkg_size < 0xFFFFFFFFULL) {
+    if (is_local && delete_after && g_fn_prog) {
         DeleteWatchArgs *wa = (DeleteWatchArgs *)malloc(sizeof(DeleteWatchArgs));
         if (wa) {
             wa->task_id = task_id;
@@ -382,8 +419,162 @@ int ps4_install_pkg(
     return 0;
 #else
     (void)title;
-    (void)delete_after;
-    if (out_task_id) *out_task_id = 1;
+    pthread_mutex_lock(&g_bgft_lock);
+    static int g_mock_next_id = 1;
+    int task_id = g_mock_next_id++;
+    record_tracked_locked(task_id, target_url_or_path, is_local, delete_after, pkg_size);
+    pthread_mutex_unlock(&g_bgft_lock);
+    if (out_task_id) *out_task_id = task_id;
+    return 0;
+#endif
+}
+
+int ps4_get_install_progress(int task_id, Ps4InstallProgress *out) {
+    if (!out || task_id < 0) return -1;
+    memset(out, 0, sizeof(*out));
+    out->task_id = task_id;
+
+    pthread_mutex_lock(&g_bgft_lock);
+    TrackedInstall *t = find_tracked_locked(task_id);
+
+    if (t && t->completed) {
+        out->completed = 1;
+        out->percent = 100;
+        out->deleted = t->deleted;
+        out->total = t->pkg_size;
+        out->transferred = t->pkg_size;
+        pthread_mutex_unlock(&g_bgft_lock);
+        return 0;
+    }
+    if (t && t->failed) {
+        out->failed = 1;
+        out->error_code = t->error_code;
+        snprintf(out->error_msg, sizeof(out->error_msg), "Error BGFT (0x%08x)", t->error_code);
+        pthread_mutex_unlock(&g_bgft_lock);
+        return 0;
+    }
+
+#ifdef __ORBIS__
+    if (!g_bgft_ready || !g_fn_prog) {
+        pthread_mutex_unlock(&g_bgft_lock);
+        snprintf(out->error_msg, sizeof(out->error_msg), "BGFT Progress no disponible");
+        return -1;
+    }
+
+    BgftTaskProgress p;
+    memset(&p, 0, sizeof(p));
+    int rc = g_fn_prog(task_id, &p);
+    if (rc < 0) {
+        if (t && t->last_pct >= 90) {
+            t->completed = 1;
+            if (t->is_local && t->delete_after && !t->deleted) {
+                if (unlink(t->path) == 0) t->deleted = 1;
+            }
+            out->completed = 1;
+            out->percent = 100;
+            out->deleted = t->deleted;
+            out->total = t->pkg_size;
+            out->transferred = t->pkg_size;
+        } else {
+            if (t) {
+                t->failed = 1;
+                t->error_code = (uint32_t)rc;
+            }
+            out->failed = 1;
+            out->error_code = (uint32_t)rc;
+            snprintf(out->error_msg, sizeof(out->error_msg), "Tarea no activa o cancelada (0x%08x)", (unsigned int)rc);
+        }
+        pthread_mutex_unlock(&g_bgft_lock);
+        return 0;
+    }
+
+    if (p.error_result != 0) {
+        if (t) {
+            t->failed = 1;
+            t->error_code = (uint32_t)p.error_result;
+        }
+        out->failed = 1;
+        out->error_code = (uint32_t)p.error_result;
+        snprintf(out->error_msg, sizeof(out->error_msg), "Error instalando PKG en PS4 (0x%08x)", (unsigned int)p.error_result);
+        pthread_mutex_unlock(&g_bgft_lock);
+        return 0;
+    }
+
+    uint64_t tot = p.length_total > 0 ? (uint64_t)p.length_total : (uint64_t)p.length;
+    uint64_t tr = p.transferred_total > 0 ? (uint64_t)p.transferred_total : (uint64_t)p.transferred;
+    int pct = 0;
+
+    if (t && t->pkg_size >= 0x100000000ULL) {
+        if (p.local_copy_percent > 0) pct = p.local_copy_percent;
+        else if (p.preparing_percent > 0 && p.preparing_percent < 100) pct = p.preparing_percent;
+        else if (tot > 0) pct = (int)((tr * 100ULL) / tot);
+    } else if (tot > 0) {
+        pct = (int)((tr * 100ULL) / tot);
+    } else if (p.local_copy_percent > 0) {
+        pct = p.local_copy_percent;
+    } else if (p.preparing_percent > 0) {
+        pct = p.preparing_percent < 100 ? p.preparing_percent : 99;
+    }
+
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    int done = ((tot > 0 && tr >= tot) || p.local_copy_percent >= 100 || (pct >= 100 && p.local_copy_percent >= 0));
+    out->preparing_pct = p.preparing_percent;
+    out->copy_pct = p.local_copy_percent;
+    out->transferred = tr;
+    out->total = tot > 0 ? tot : (t ? t->pkg_size : 0);
+    out->percent = pct;
+
+    if (done) {
+        out->completed = 1;
+        out->percent = 100;
+        if (t) {
+            t->completed = 1;
+            t->last_pct = 100;
+            if (t->is_local && t->delete_after && !t->deleted) {
+                if (unlink(t->path) == 0) t->deleted = 1;
+            }
+            out->deleted = t->deleted;
+        }
+    } else {
+        out->active = 1;
+        if (t && pct > t->last_pct) t->last_pct = pct;
+    }
+
+    pthread_mutex_unlock(&g_bgft_lock);
+    return 0;
+#else
+    if (!t) {
+        out->completed = 1;
+        out->percent = 100;
+        pthread_mutex_unlock(&g_bgft_lock);
+        return 0;
+    }
+    t->mock_polls++;
+    if (t->mock_polls == 1) {
+        out->active = 1;
+        out->percent = 50;
+        out->copy_pct = 50;
+        out->preparing_pct = 100;
+        out->total = t->pkg_size;
+        out->transferred = t->pkg_size / 2;
+        t->last_pct = 50;
+    } else {
+        out->completed = 1;
+        out->percent = 100;
+        out->copy_pct = 100;
+        out->preparing_pct = 100;
+        out->total = t->pkg_size;
+        out->transferred = t->pkg_size;
+        t->completed = 1;
+        t->last_pct = 100;
+        if (t->is_local && t->delete_after && !t->deleted) {
+            if (unlink(t->path) == 0) t->deleted = 1;
+        }
+        out->deleted = t->deleted;
+    }
+    pthread_mutex_unlock(&g_bgft_lock);
     return 0;
 #endif
 }
