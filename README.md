@@ -26,7 +26,7 @@
 ### Interfaz Web en PC / Celular (`http://<IP-PS4>:8080`)
 
 <p align="center">
-  <img src="docs/images/web-ui-demo.jpg" alt="Interfaz Web PS4 TurboDrop v1.1.1" width="760" />
+  <img src="docs/images/web-ui-demo.jpg" alt="Interfaz Web PS4 TurboDrop v1.2.0" width="760" />
 </p>
 
 ---
@@ -37,8 +37,8 @@
    - Buffers de socket de hasta 4 MB (`TCP_NODELAY`) y escritura a disco en bloques de **1 MB**.
    - Si se corta el Wi-Fi o se apaga la pantalla del celular a la mitad de un archivo grande, al volver a enviarlo **continúa exactamente desde el último bloque `.part`** (con reintentos sincronizados por `/api/upload-status` y verificación **SHA-256** opcional).
    - Descargas desde la PS4 también soportan **HTTP `Range` (`206 Partial Content`)** para reanudar descargas interrumpidas.
-2. **Instalación automática / directa de `.pkg` (BGFT):**
-   - **Auto-instalar al terminar (Web UI y CLI `--autoinstall`):** al subir un `.pkg` desde celular o PC, al llegar al 100% la PS4 dispara automáticamente la instalación en segundo plano (`libSceBgft` + `libSceAppInstUtil`), y también tienes botón **Instalar PKG** en el explorador o por URL HTTP.
+2. **Instalación automática / directa de `.pkg` con progreso en vivo (BGFT):**
+   - **Auto-instalar al terminar (Web UI y CLI `--autoinstall`):** al subir un `.pkg` desde celular o PC, al llegar al 100% la PS4 dispara automáticamente la instalación en segundo plano (`libSceBgft` + `libSceAppInstUtil`), muestra el **progreso en tiempo real** tanto en la Web UI como en la TV y permite marcar **Borrar `.pkg` al terminar instalación (100%)**.
    - **`install` desde PC (cero doble copia):** sirve el `.pkg` por HTTP con soporte `Range` desde tu PC y ordena a la PS4 descargarlo e instalarlo directo sin copiarlo antes a `/data`.
 3. **Turbo `.tar` al vuelo:** carpetas y lotes de archivos pequeños se empaquetan en streaming `.tar` **sin compresión** dentro de una sola conexión.
 4. **Web UI embebida (PC y Celular sin instalar apps):** abre `http://<IP-DE-TU-PS4>:8080` en Chrome, Edge o Safari (o escanea el QR en pantalla).
