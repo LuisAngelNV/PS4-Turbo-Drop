@@ -51,9 +51,9 @@ jobs:
           Versión estable verificada en PS4 real con GoldHEN.
 
           ### Novedades y funciones incluidas
-          - **App nativa PS4 (`PS4TurboDrop.pkg`)**: pantalla VideoOut 720p nítida con URL y código QR, detección automática de IP, escape automático de sandbox vía `ps4-libjbc` (`/data` y `/mnt/usb0`), y salida limpia con **Círculo / OPTIONS** (`sceSystemServiceLoadExec("exit", NULL)` + restauración de credenciales sin `CE-34878-0`).
-          - **Subidas reanudables por bloques de 32 MB**: tolerantes a cortes de red o archivos grandes (90+ GB) con reintentos automáticos y verificación **SHA-256** opcional.
-          - **Auto-instalación / instalación directa de `.pkg` (BGFT)**: auto-instala al finalizar subida o instala directo vía HTTP `Range` sin doble copia.
+          - **App nativa PS4 (`PS4TurboDrop.pkg`)**: pantalla VideoOut 720p nítida con URL y código QR, detección automática de IP, escape automático de sandbox vía `ps4-libjbc` (`/data` y `/mnt/usb0`), espacio real vía `fstatfs`, tamaños y borrado exactos en Orbis OS (`OrbisRawStat` sin `lstat` ENOSYS), y salida limpia con **Círculo / OPTIONS** (`sceSystemServiceLoadExec("exit", NULL)` + restauración de credenciales sin `CE-34878-0`).
+          - **Subidas reanudables por bloques (8 MB en Web UI / 32 MB en CLI)**: tolerantes a cortes de red o archivos grandes (100+ GB) con reintentos sincronizados por `/api/upload-status` y verificación **SHA-256** opcional.
+          - **Auto-instalación / instalación directa de `.pkg` (BGFT)**: instala `.pkg` locales desde `/user/data` (parámetros BGFT corregidos) o vía HTTP `Range` sin doble copia.
           - **Turbo `.tar` al vuelo**: envío y descarga de carpetas completas sin compresión en una sola conexión.
           - **Web UI embebida** en `http://<IP-PS4>:8080` y cliente CLI multiplataforma (`ps4drop.py`).
 
