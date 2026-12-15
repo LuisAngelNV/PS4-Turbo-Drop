@@ -265,7 +265,7 @@ static void handle_status(TurboServer *srv, int fd) {
     char buf[2048];
     int pos = snprintf(
         buf, sizeof(buf),
-        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.3.0\",\"ip\":\"%s\",\"port\":%d,"
+        "{\"app\":\"PS4 TurboDrop\",\"version\":\"1.4.0\",\"ip\":\"%s\",\"port\":%d,"
         "\"sandbox_escaped\":%s,\"default_root\":\"/data\",\"storages\":[",
         srv->ip_str, srv->port, srv->sandbox_escaped ? "true" : "false"
     );

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag version (e.g. v1.3.0)'
+        description: 'Tag version (e.g. v1.4.0)'
         required: true
-        default: 'v1.3.0'
+        default: 'v1.4.0'
 
 permissions:
   contents: write
@@ -53,7 +53,7 @@ jobs:
           ### Novedades y funciones incluidas
           - **App nativa PS4 (`PS4TurboDrop.pkg`)**: pantalla VideoOut 720p nítida con URL y código QR, detección automática de IP, escape automático de sandbox vía `ps4-libjbc` (`/data` y `/mnt/usb0`), espacio real vía `fstatfs`, tamaños y borrado exactos en Orbis OS (`OrbisRawStat` sin `lstat` ENOSYS), y salida limpia con **Círculo / OPTIONS** (`sceSystemServiceLoadExec("exit", NULL)` + restauración de credenciales sin `CE-34878-0`).
           - **Subidas reanudables por bloques (8 MB en Web UI / 32 MB en CLI) + Cancelar**: tolerantes a cortes de red o archivos grandes (100+ GB), con botón **Cancelar** y limpieza opcional del `.part`.
-          - **Cola secuencial de `.pkg` + progreso BGFT en vivo**: selecciona varios `.pkg` (Juego Base + Update + Fix + DLC) para subir e instalar en orden automático esperando a que termine cada uno, con barra de progreso en tiempo real en Web UI y TV (sin solaparse con el QR) y borrado opcional al 100%.
+          - **Cola secuencial avanzada de `.pkg` + progreso BGFT en vivo**: casillas en el explorador para elegir qué `.pkg` encolar, panel visual de cola con estado en tiempo real y reordenamiento (`↑`/`↓`), detección automática de rol (`BASE` → `UPDATE` → `FIX` → `DLC`) con orden numérico natural, pausa de 1.5s entre instalaciones, soporte de hasta 64 tareas BGFT (ideal para múltiples DLCs), omisión automática si ya está instalado (`0x80990088`/`0x80990015`) y botón **Detener Cola**.
           - **Turbo `.tar` al vuelo + modo híbrido**: carpetas con muchos archivos pequeños se envían en streaming `.tar` sin compresión; carpetas con archivos > 64 MB se suben archivo por archivo en bloques reanudables de 8 MB.
           - **Web UI embebida** en `http://<IP-PS4>:8080` y cliente CLI multiplataforma (`ps4drop.py`).
 
